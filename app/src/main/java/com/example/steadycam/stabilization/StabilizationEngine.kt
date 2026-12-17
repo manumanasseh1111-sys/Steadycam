@@ -203,14 +203,34 @@ class StabilizationEngine(
             shiftY: Float,
             aspectRatio: Float
         ): Float {
-            val a = aspectRatio.coerceIn(0.25f, 4f)
+            val aspect = aspectRatio.coerceIn(0.25f, 4f)
+
+            // Match the aspect-correct coordinate system used by CinematicShaders:
+            // portrait uses (1, 1/aspect), landscape uses (aspect, 1).
+            val aspectScaleX = if (aspect >= 1f) aspect else 1f
+            val aspectScaleY = if (aspect >= 1f) 1f else 1f / aspect
+
             val cosA = abs(cos(rotationRad.toDouble()).toFloat())
             val sinA = abs(sin(rotationRad.toDouble()).toFloat())
-            val sx = cosA + (1f / a) * sinA
-            val sy = cosA + a * sinA
-            val rotScale = max(sx, sy)
-            val shiftScale = 1f + 2.1f * max(abs(shiftX), abs(shiftY))
-            return max(rotScale, shiftScale).coerceIn(1f, 2.5f)
+
+            // Rotation and translation happen in the same matrix. Their crop
+            // requirements must therefore be combined, not calculated separately.
+            // For each axis, reserve room for the translation first, then calculate
+            // how much the rotated opposite axis expands the required source area.
+            val availableX = (
+                1f - 2f * abs(shiftX) / aspectScaleX
+            ).coerceAtLeast(0.05f)
+            val availableY = (
+                1f - 2f * abs(shiftY) / aspectScaleY
+            ).coerceAtLeast(0.05f)
+
+            val requiredScaleX =
+                (cosA + sinA * (aspectScaleY / aspectScaleX)) / availableX
+            val requiredScaleY =
+                (cosA + sinA * (aspectScaleX / aspectScaleY)) / availableY
+
+            return max(1f, max(requiredScaleX, requiredScaleY))
+                .coerceAtMost(2.5f)
         }
 
         private fun setIdentity(m: FloatArray) {
