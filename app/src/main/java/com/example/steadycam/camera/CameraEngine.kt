@@ -1,0 +1,543 @@
+package com.example.steadycam.camera
+
+import android.content.Context
+import android.util.Log
+import android.util.Size
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.camera2.interop.cameraId
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.MeteringPointFactory
+import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import com.example.steadycam.core.CameraSettingsState
+import com.example.steadycam.core.CaptureMode
+import com.example.steadycam.core.SteadyCamEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+@OptIn(ExperimentalCamera2Interop::class)
+class CameraEngine(
+    private val context: Context,
+    private val capabilitiesDetector: CameraCapabilitiesDetector,
+    private val manualControlsEngine: ManualControlsEngine,
+    private val camera2Controller: Camera2Controller
+) {
+
+    private val cameraScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _capabilityReport =
+        MutableStateFlow<DeviceCapabilityReport?>(null)
+
+    val capabilityReport: StateFlow<DeviceCapabilityReport?> =
+        _capabilityReport.asStateFlow()
+
+    private val _activeCameraId =
+        MutableStateFlow<String?>(null)
+
+    val activeCameraId: StateFlow<String?> =
+        _activeCameraId.asStateFlow()
+
+    private val _events =
+        MutableSharedFlow<SteadyCamEvent>(extraBufferCapacity = 16)
+
+    val events: SharedFlow<SteadyCamEvent> =
+        _events.asSharedFlow()
+
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var boundCamera: Camera? = null
+
+    // Keep a reference to the live Preview so the surface can be attached
+    // even if the PreviewView is created after the camera is bound.
+    private var preview: Preview? = null
+
+    var imageCapture: ImageCapture? = null
+        private set
+
+    private var surfaceProvider: Preview.SurfaceProvider? = null
+    private var analyzer: ImageAnalysis.Analyzer? = null
+
+    private val analysisExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "SteadyCam-AI-Analysis").apply {
+                priority = Thread.NORM_PRIORITY
+            }
+        }
+
+    val captureExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "SteadyCam-Photo-Capture")
+        }
+
+    private var lastLifecycleOwner: LifecycleOwner? = null
+    private var lastSettings: CameraSettingsState? = null
+    private var rebindAttempts = 0
+
+    fun initializeCapabilities(): DeviceCapabilityReport {
+        val report = capabilitiesDetector.detectAll()
+        _capabilityReport.value = report
+
+        if (_activeCameraId.value == null) {
+            val defaultLens =
+                report.lenses.firstOrNull { !it.isFront }
+                    ?: report.lenses.firstOrNull()
+
+            if (defaultLens != null) {
+                _activeCameraId.value = defaultLens.cameraId
+                manualControlsEngine.onLensSelected(defaultLens)
+            }
+        }
+
+        return report
+    }
+
+    // FIX: also attach the provider to the already-bound Preview.
+    fun setSurfaceProvider(provider: Preview.SurfaceProvider) {
+        surfaceProvider = provider
+        preview?.setSurfaceProvider(provider)
+    }
+
+    fun setImageAnalyzer(imageAnalyzer: ImageAnalysis.Analyzer) {
+        analyzer = imageAnalyzer
+    }
+
+    fun getActiveLens(): CameraLensInfo? {
+        val id = _activeCameraId.value ?: return null
+
+        return _capabilityReport.value
+            ?.lenses
+            ?.firstOrNull { it.cameraId == id }
+    }
+
+    fun getBoundCamera(): Camera? = boundCamera
+
+    fun bindCamera(
+        lifecycleOwner: LifecycleOwner,
+        settings: CameraSettingsState,
+        targetCameraId: String? = _activeCameraId.value
+    ) {
+        lastLifecycleOwner = lifecycleOwner
+        lastSettings = settings
+
+        val report =
+            _capabilityReport.value ?: initializeCapabilities()
+
+        val chosenLens =
+            report.lenses.firstOrNull { it.cameraId == targetCameraId }
+                ?: report.lenses.firstOrNull { !it.isFront }
+                ?: report.lenses.firstOrNull()
+
+        if (chosenLens == null) {
+            _events.tryEmit(
+                SteadyCamEvent.Error(
+                    "No Camera Found",
+                    "Device reported 0 usable cameras.",
+                    false
+                )
+            )
+            return
+        }
+
+        _activeCameraId.value = chosenLens.cameraId
+        manualControlsEngine.onLensSelected(chosenLens)
+
+        val providerFuture =
+            ProcessCameraProvider.getInstance(context)
+
+        providerFuture.addListener({
+            runCatching {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+
+                bindUseCasesInternal(
+                    provider,
+                    lifecycleOwner,
+                    chosenLens,
+                    settings
+                )
+
+                rebindAttempts = 0
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to obtain or bind CameraProvider", err)
+
+                _events.tryEmit(
+                    SteadyCamEvent.Error(
+                        "Camera Startup Error",
+                        err.localizedMessage
+                            ?: "Unable to initialize camera session."
+                    )
+                )
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun bindUseCasesInternal(
+        provider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        lens: CameraLensInfo,
+        settings: CameraSettingsState
+    ) {
+        val selector =
+            buildSelectorForCameraId(lens.cameraId, lens.isFront)
+
+        val requestedVideoSize =
+            resolvePreviewOrRecordingSize(lens, settings)
+
+        val previewResSelector =
+            ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        requestedVideoSize,
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                    )
+                )
+                .build()
+
+        val previewBuilder =
+            Preview.Builder()
+                .setResolutionSelector(previewResSelector)
+
+        camera2Controller.configureUseCaseSession(
+            builder = previewBuilder,
+            lens = lens,
+            targetFps = settings.targetFps,
+            stabilizationMode = settings.stabilizationMode
+        )
+
+        // FIX: attach the surface provider and keep a reference to the Preview.
+        val newPreview = previewBuilder.build().also { p ->
+            surfaceProvider?.let { p.setSurfaceProvider(it) }
+        }
+        preview = newPreview
+
+        val captureBuilder =
+            ImageCapture.Builder()
+                .setCaptureMode(
+                    ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                )
+                .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
+
+        val capture = captureBuilder.build()
+        imageCapture = capture
+
+        val analysisRes = Size(640, 480)
+
+        val analysisSelector =
+            ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        analysisRes,
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+
+        val imageAnalysis =
+            ImageAnalysis.Builder()
+                .setResolutionSelector(analysisSelector)
+                .setBackpressureStrategy(
+                    ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+                )
+                .setOutputImageFormat(
+                    ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888
+                )
+                .build()
+
+        analyzer?.let {
+            imageAnalysis.setAnalyzer(analysisExecutor, it)
+        }
+
+        provider.unbindAll()
+
+        val camera = provider.bindToLifecycle(
+            lifecycleOwner,
+            selector,
+            newPreview,
+            capture,
+            imageAnalysis
+        )
+
+        boundCamera = camera
+
+        camera.cameraInfo.cameraState.observe(lifecycleOwner) { camState ->
+            val err = camState.error
+
+            if (err != null) {
+                handleCameraStateError(err)
+            }
+        }
+
+        applyManualControlsNow(settings)
+    }
+
+    private fun handleCameraStateError(err: CameraState.StateError) {
+        val codeName = when (err.code) {
+            CameraState.ERROR_CAMERA_IN_USE ->
+                "Camera in use by another app"
+
+            CameraState.ERROR_MAX_CAMERAS_IN_USE ->
+                "Too many open cameras"
+
+            CameraState.ERROR_OTHER_RECOVERABLE_ERROR ->
+                "Recoverable camera interruption"
+
+            CameraState.ERROR_STREAM_CONFIG ->
+                "Unsupported stream configuration"
+
+            CameraState.ERROR_CAMERA_DISABLED ->
+                "Camera disabled by device policy"
+
+            CameraState.ERROR_CAMERA_FATAL_ERROR ->
+                "Hardware camera error"
+
+            CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED ->
+                "Camera blocked by Do Not Disturb"
+
+            else -> "Camera error (${err.code})"
+        }
+
+        Log.w(TAG, "CameraState error: $codeName, type=${err.type}")
+
+        if (
+            err.type == CameraState.ErrorType.RECOVERABLE &&
+            rebindAttempts < 2
+        ) {
+            rebindAttempts++
+
+            _events.tryEmit(
+                SteadyCamEvent.Warning(
+                    "$codeName - attempting recovery..."
+                )
+            )
+
+            val owner = lastLifecycleOwner
+            val settings = lastSettings
+
+            if (owner != null && settings != null) {
+                bindCamera(owner, settings, _activeCameraId.value)
+            }
+        } else {
+            _events.tryEmit(
+                SteadyCamEvent.Error(
+                    "Camera Interrupted",
+                    codeName,
+                    recoverable = true
+                )
+            )
+        }
+    }
+
+    fun switchFrontBack(
+        lifecycleOwner: LifecycleOwner,
+        settings: CameraSettingsState
+    ) {
+        val lenses = _capabilityReport.value?.lenses.orEmpty()
+        val current = getActiveLens()
+
+        val target =
+            if (current?.isFront == true) {
+                lenses.firstOrNull { !it.isFront }
+            } else {
+                lenses.firstOrNull { it.isFront }
+            }
+
+        if (target != null) {
+            bindCamera(lifecycleOwner, settings, target.cameraId)
+        } else {
+            _events.tryEmit(
+                SteadyCamEvent.Warning(
+                    "Alternate camera lens unavailable"
+                )
+            )
+        }
+    }
+
+    fun selectLens(
+        cameraId: String,
+        lifecycleOwner: LifecycleOwner,
+        settings: CameraSettingsState
+    ) {
+        if (cameraId == _activeCameraId.value) return
+
+        bindCamera(lifecycleOwner, settings, cameraId)
+    }
+
+    fun applyManualControlsNow(settings: CameraSettingsState) {
+        val cam = boundCamera ?: return
+        val state = manualControlsEngine.state.value
+
+        val isVideo = settings.captureMode == CaptureMode.VIDEO
+
+        cameraScope.launch {
+            runCatching {
+                camera2Controller.applyLiveManualControls(
+                    cam,
+                    state,
+                    isVideo
+                )
+            }.onFailure { error ->
+                Log.e(TAG, "Failed to apply manual camera controls", error)
+            }
+        }
+
+        cam.cameraControl.setExposureCompensationIndex(state.evIndex)
+        cam.cameraControl.setZoomRatio(state.zoomRatio)
+        cam.cameraControl.enableTorch(state.torchEnabled)
+
+        // Temporary safe default until flash-mode mapping is verified.
+        imageCapture?.flashMode = ImageCapture.FLASH_MODE_AUTO
+    }
+
+    fun setZoomRatio(ratio: Float) {
+        val cam = boundCamera ?: return
+
+        val maxZ = getActiveLens()?.maxZoomRatio ?: 8f
+        val clamped = ratio.coerceIn(1f, maxZ)
+
+        manualControlsEngine.update {
+            it.copy(zoomRatio = clamped)
+        }
+
+        cam.cameraControl.setZoomRatio(clamped)
+    }
+
+    fun triggerFocusAndMetering(
+        normalizedX: Float,
+        normalizedY: Float,
+        lockFocus: Boolean = false
+    ) {
+        val cam = boundCamera ?: return
+
+        if (!manualControlsEngine.state.value.isAutoFocus) {
+            manualControlsEngine.update {
+                it.copy(isAutoFocus = true)
+            }
+        }
+
+        val factory: MeteringPointFactory =
+            SurfaceOrientedMeteringPointFactory(1f, 1f)
+
+        val point = factory.createPoint(
+            normalizedX.coerceIn(0.02f, 0.98f),
+            normalizedY.coerceIn(0.02f, 0.98f)
+        )
+
+        val actionBuilder =
+            FocusMeteringAction.Builder(
+                point,
+                FocusMeteringAction.FLAG_AF or
+                        FocusMeteringAction.FLAG_AE
+            )
+
+        if (!lockFocus) {
+            actionBuilder.setAutoCancelDuration(4, TimeUnit.SECONDS)
+        } else {
+            actionBuilder.disableAutoCancel()
+        }
+
+        cam.cameraControl.startFocusAndMetering(actionBuilder.build())
+    }
+
+    fun resolvePreviewOrRecordingSize(
+        lens: CameraLensInfo?,
+        settings: CameraSettingsState
+    ): Size {
+        val target = Size(
+            settings.resolution.width,
+            settings.resolution.height
+        )
+
+        val supported = lens?.supportedVideoSizes.orEmpty()
+
+        if (supported.isEmpty()) return target
+
+        supported.firstOrNull {
+            it.width == target.width && it.height == target.height
+        }?.let {
+            return it
+        }
+
+        return supported
+            .filter {
+                it.width <= target.width &&
+                        it.height <= target.height
+            }
+            .maxByOrNull {
+                it.width * it.height
+            }
+            ?: supported.minByOrNull {
+                kotlin.math.abs(
+                    it.width * it.height -
+                            target.width * target.height
+                )
+            }
+            ?: Size(1920, 1080)
+    }
+
+    private fun buildSelectorForCameraId(
+        cameraId: String,
+        isFront: Boolean
+    ): CameraSelector {
+        val facing =
+            if (isFront) {
+                CameraSelector.LENS_FACING_FRONT
+            } else {
+                CameraSelector.LENS_FACING_BACK
+            }
+
+        return CameraSelector.Builder()
+            .requireLensFacing(facing)
+            .addCameraFilter { infos ->
+                val exact = infos.filter { info ->
+                    runCatching {
+                        info.cameraId == cameraId
+                    }.getOrDefault(false)
+                }
+
+                exact.ifEmpty { infos }
+            }
+            .build()
+    }
+
+    fun release() {
+        cameraScope.cancel()
+
+        runCatching {
+            cameraProvider?.unbindAll()
+        }
+
+        boundCamera = null
+        preview = null
+        imageCapture = null
+
+        analysisExecutor.shutdownNow()
+        captureExecutor.shutdownNow()
+    }
+
+    companion object {
+        private const val TAG = "CameraEngine"
+    }
+}

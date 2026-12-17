@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="sc_bg_void">#FF07090D</color>
+    <color name="sc_surface_dark">#FF12161F</color>
+    <color name="sc_surface_elevated">#FF1B2230</color>
+    <color name="sc_glass_bar">#CC0D1017</color>
+    <color name="sc_glass_panel">#E810141D</color>
+    <color name="sc_amber">#FFF5A623</color>
+    <color name="sc_amber_dim">#40F5A623</color>
+    <color name="sc_red_rec">#FFFF3B30</color>
+    <color name="sc_emerald">#FF2EE59D</color>
+    <color name="sc_cyan">#FF38BDF8</color>
+    <color name="sc_text_primary">#FFF4F6FA</color>
+    <color name="sc_text_secondary">#FF9AA6B8</color>
+    <color name="sc_stroke_subtle">#33FFFFFF</color>
+</resources>

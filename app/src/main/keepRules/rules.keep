@@ -1,0 +1,6 @@
+# SteadyCam Pro R8 Keep Rules
+-keep class com.example.steadycam.** { *; }
+-keepclassmembers class * extends androidx.camera.core.ExtendableBuilder { *; }
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn org.tensorflow.**

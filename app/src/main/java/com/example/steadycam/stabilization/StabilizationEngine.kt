@@ -1,0 +1,222 @@
+package com.example.steadycam.stabilization
+
+import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.StabilizationMode
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+
+data class StabilizationStatus(
+    val mode: StabilizationMode = StabilizationMode.GYRO_CINEMATIC,
+    val activeCropPercent: Int = 0,
+    val gyroAvailable: Boolean = true,
+    val statusDetail: String = "Gyro EIS Active"
+)
+
+/**
+ * Combines frame-timestamp-synchronized gyroscope integration, exponential trajectory
+ * smoothing (EIS), horizon levelling / 360-degree horizon lock, and automatic
+ * edge-safe crop compensation into a 3x3 GPU homography matrix.
+ */
+class StabilizationEngine(
+    private val gyroProcessor: GyroscopeProcessor,
+    private val horizonLockEngine: HorizonLockEngine,
+    private val performanceManager: PerformanceManager
+) {
+
+    @Volatile
+    var mode: StabilizationMode = StabilizationMode.GYRO_CINEMATIC
+
+    @Volatile
+    var strength: Float = 0.75f
+
+    @Volatile
+    var aspectRatio: Float = 9f / 16f
+
+    private var lastFrameTsNs: Long = 0L
+    private var integratedYaw: Float = 0f
+    private var integratedPitch: Float = 0f
+    private var integratedRoll: Float = 0f
+
+    private var smoothedYaw: Float = 0f
+    private var smoothedPitch: Float = 0f
+    private var smoothedRoll: Float = 0f
+
+    @Volatile
+    var currentCropPercent: Int = 0
+        private set
+
+    fun start() {
+        gyroProcessor.start()
+        resetIntegrators()
+    }
+
+    fun stop() {
+        gyroProcessor.stop()
+        resetIntegrators()
+    }
+
+    fun resetIntegrators() {
+        lastFrameTsNs = 0L
+        integratedYaw = 0f
+        integratedPitch = 0f
+        integratedRoll = 0f
+        smoothedYaw = 0f
+        smoothedPitch = 0f
+        smoothedRoll = 0f
+        horizonLockEngine.reset()
+    }
+
+    /**
+     * Computes a 3x3 column-major UV stabilization matrix for the OpenGL vertex shader,
+     * synchronized to the exact hardware camera frame timestamp.
+     */
+    fun computeTransformMatrix(
+        frameTimestampNs: Long,
+        isFrontCamera: Boolean,
+        outMatrix3: FloatArray
+    ) {
+        val activeMode = mode
+        if (!gyroProcessor.hasGyroscope) {
+            setIdentity(outMatrix3)
+            currentCropPercent = 0
+            return
+        }
+
+        // Always integrate gyro + gravity so HorizonLevelView stays live even in OFF/HW mode
+        val dtTotalSec: Float
+        var dPitch = 0f
+        var dYaw = 0f
+        var dRoll = 0f
+
+        if (lastFrameTsNs == 0L || frameTimestampNs <= lastFrameTsNs) {
+            lastFrameTsNs = frameTimestampNs
+            dtTotalSec = 0f
+        } else {
+            val samples = gyroProcessor.drainGyroWindow(lastFrameTsNs, frameTimestampNs)
+            dtTotalSec = ((frameTimestampNs - lastFrameTsNs) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+            lastFrameTsNs = frameTimestampNs
+
+            if (samples.isNotEmpty()) {
+                val perDt = dtTotalSec / samples.size
+                for (s in samples) {
+                    // Android portrait sensor frame: X=pitch, Y=yaw, Z=roll
+                    dPitch += s.x * perDt
+                    dYaw += s.y * perDt
+                    dRoll += s.z * perDt
+                }
+            }
+        }
+
+        val worldRollRad = horizonLockEngine.update(
+            dPitchRad = dPitch,
+            dRollRad = -dRoll,
+            accel = gyroProcessor.latestAccel,
+            timestampNs = frameTimestampNs
+        )
+
+        if (activeMode == StabilizationMode.OFF || activeMode == StabilizationMode.HARDWARE_ONLY) {
+            setIdentity(outMatrix3)
+            currentCropPercent = 0
+            return
+        }
+
+        // Accumulate raw orientation & compute low-pass virtual camera path
+        integratedYaw += dYaw
+        integratedPitch += dPitch
+        integratedRoll += dRoll
+
+        val gain = (strength.coerceIn(0.1f, 1f) * performanceManager.getProfile().stabilizationSmoothingGain)
+            .coerceIn(0.1f, 1.3f)
+        // Lower alpha = stronger smoothing / slower camera follow
+        val followAlpha = (0.18f / gain).coerceIn(0.04f, 0.45f)
+
+        smoothedYaw += (integratedYaw - smoothedYaw) * followAlpha
+        smoothedPitch += (integratedPitch - smoothedPitch) * followAlpha
+        smoothedRoll += (integratedRoll - smoothedRoll) * followAlpha
+
+        // Stabilization correction = virtual - raw, clamped so we never over-crop
+        val maxShiftUv = 0.065f * strength.coerceIn(0.1f, 1f)
+        val fovApproxRad = 1.05f // ~60 deg vertical/horizontal FOV mapping
+        val tx = (((smoothedYaw - integratedYaw) / fovApproxRad) * (if (isFrontCamera) -1f else 1f))
+            .coerceIn(-maxShiftUv, maxShiftUv)
+        val ty = (((smoothedPitch - integratedPitch) / fovApproxRad))
+            .coerceIn(-maxShiftUv, maxShiftUv)
+
+        // Exponential leak to keep raw and smoothed centered over long steady shots
+        val recenter = 0.02f
+        integratedYaw *= (1f - recenter)
+        smoothedYaw *= (1f - recenter)
+        integratedPitch *= (1f - recenter)
+        smoothedPitch *= (1f - recenter)
+
+        val eisRoll = (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f)
+        val corrRollRad = when (activeMode) {
+            StabilizationMode.GYRO_CINEMATIC -> eisRoll
+            StabilizationMode.HORIZON_LEVEL -> {
+                val maxTilt = Math.toRadians(45.0).toFloat()
+                val levelAngle = (-worldRollRad).coerceIn(-maxTilt, maxTilt)
+                levelAngle + eisRoll * 0.35f
+            }
+            StabilizationMode.HORIZON_LOCK -> {
+                val lockAngle = -worldRollRad
+                if (isFrontCamera) -lockAngle else lockAngle
+            }
+            else -> 0f
+        }
+
+        val scale = computeCropScaleForTransform(
+            rotationRad = corrRollRad,
+            shiftX = tx,
+            shiftY = ty,
+            aspectRatio = aspectRatio
+        )
+        currentCropPercent = (((scale - 1f) / scale) * 100f).toInt().coerceIn(0, 65)
+
+        val invScale = 1f / scale
+        val c = cos(corrRollRad.toDouble()).toFloat() * invScale
+        val s = sin(corrRollRad.toDouble()).toFloat() * invScale
+
+        // Column-major 3x3 matrix for GLSL mat3
+        outMatrix3[0] = c
+        outMatrix3[1] = s
+        outMatrix3[2] = 0f
+
+        outMatrix3[3] = -s
+        outMatrix3[4] = c
+        outMatrix3[5] = 0f
+
+        outMatrix3[6] = tx
+        outMatrix3[7] = ty
+        outMatrix3[8] = 1f
+    }
+
+    companion object {
+        /**
+         * Computes the minimum zoom scale >= 1.0 needed so that rotating by [rotationRad]
+         * and shifting by ([shiftX], [shiftY]) keeps all 4 frame corners inside [0, 1]^2.
+         */
+        fun computeCropScaleForTransform(
+            rotationRad: Float,
+            shiftX: Float,
+            shiftY: Float,
+            aspectRatio: Float
+        ): Float {
+            val a = aspectRatio.coerceIn(0.25f, 4f)
+            val cosA = abs(cos(rotationRad.toDouble()).toFloat())
+            val sinA = abs(sin(rotationRad.toDouble()).toFloat())
+            val sx = cosA + (1f / a) * sinA
+            val sy = cosA + a * sinA
+            val rotScale = max(sx, sy)
+            val shiftScale = 1f + 2.1f * max(abs(shiftX), abs(shiftY))
+            return max(rotScale, shiftScale).coerceIn(1f, 2.5f)
+        }
+
+        private fun setIdentity(m: FloatArray) {
+            m[0] = 1f; m[1] = 0f; m[2] = 0f
+            m[3] = 0f; m[4] = 1f; m[5] = 0f
+            m[6] = 0f; m[7] = 0f; m[8] = 1f
+        }
+    }
+}

@@ -1,0 +1,203 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/sc_surface_dark"
+    android:padding="18dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="STEADYCAM PRO • STUDIO SETTINGS"
+            android:textColor="@color/sc_amber"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Video Resolution"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rgResolution"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rb4k"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="4K UHD"
+                android:textColor="@color/sc_text_primary" />
+
+            <RadioButton
+                android:id="@+id/rb1080p"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="1080p"
+                android:textColor="@color/sc_text_primary" />
+
+            <RadioButton
+                android:id="@+id/rb720p"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="720p"
+                android:textColor="@color/sc_text_primary" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Frame Rate &amp; Codec"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <RadioGroup
+                android:id="@+id/rgFps"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/rb30fps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="30 FPS"
+                    android:textColor="@color/sc_text_primary" />
+
+                <RadioButton
+                    android:id="@+id/rb60fps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="60 FPS"
+                    android:textColor="@color/sc_text_primary" />
+            </RadioGroup>
+
+            <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/switchHevc"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="HEVC"
+                android:textColor="@color/sc_text_primary" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvBitrateSetting"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Video Bitrate: 35 Mbps"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/seekBitrate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:max="85"
+            android:progress="20" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchAudio"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Record AAC Audio (48 kHz)"
+            android:textColor="@color/sc_text_primary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Adaptive Performance Profile"
+            android:textColor="@color/sc_cyan"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rgPerfProfile"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rbPerfFast"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Performance Mode (Low latency, cool thermals)"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="12sp" />
+
+            <RadioButton
+                android:id="@+id/rbPerfBalanced"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Balanced Mode (Default quality &amp; battery)"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="12sp" />
+
+            <RadioButton
+                android:id="@+id/rbPerfCinematic"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Cinematic Mode (Max LUT &amp; gyro smoothing)"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="12sp" />
+
+            <RadioButton
+                android:id="@+id/rbPerfMax"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Maximum Quality Mode (Highest supported rate)"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="12sp" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="DETECTED HARDWARE CAPABILITIES"
+            android:textColor="@color/sc_emerald"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvHardwareReport"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_panel_dark"
+            android:fontFamily="monospace"
+            android:padding="10dp"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="10sp" />
+    </LinearLayout>
+</ScrollView>

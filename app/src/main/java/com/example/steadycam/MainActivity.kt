@@ -1,0 +1,1013 @@
+package com.example.steadycam
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.util.Size
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.ImageCapture
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.example.steadycam.ai.AIEngine
+import com.example.steadycam.ai.ImageEnhancementEngine
+import com.example.steadycam.ai.SubjectTrackingEngine
+import com.example.steadycam.camera.Camera2Controller
+import com.example.steadycam.camera.CameraCapabilitiesDetector
+import com.example.steadycam.camera.CameraEngine
+import com.example.steadycam.camera.CameraLensInfo
+import com.example.steadycam.camera.ManualControlsEngine
+import com.example.steadycam.camera.PhotoCaptureEngine
+import com.example.steadycam.core.CameraSettingsManager
+import com.example.steadycam.core.CameraSettingsState
+import com.example.steadycam.core.CaptureMode
+import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.StabilizationMode
+import com.example.steadycam.core.SteadyCamEvent
+import com.example.steadycam.core.WhiteBalancePreset
+import com.example.steadycam.databinding.ActivityMainBinding
+import com.example.steadycam.gallery.GalleryActivity
+import com.example.steadycam.gallery.MediaGalleryManager
+import com.example.steadycam.graphics.ColorGradeParams
+import com.example.steadycam.graphics.GraphicsEngine
+import com.example.steadycam.graphics.LutManager
+import com.example.steadycam.graphics.PhotoProcessingEngine
+import com.example.steadycam.stabilization.GyroscopeProcessor
+import com.example.steadycam.stabilization.HorizonLockEngine
+import com.example.steadycam.stabilization.StabilizationEngine
+import com.example.steadycam.ui.LutAdapter
+import com.example.steadycam.ui.SettingsSheetHelper
+import com.example.steadycam.video.RecordingStatus
+import com.example.steadycam.video.VideoRecordingEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+class MainActivity : AppCompatActivity() {
+
+    private enum class ActivePanel { NONE, MANUAL, LUT, STAB_AI }
+
+    private lateinit var binding: ActivityMainBinding
+
+    private lateinit var settingsManager: CameraSettingsManager
+    private lateinit var performanceManager: PerformanceManager
+    private lateinit var manualControlsEngine: ManualControlsEngine
+    private lateinit var camera2Controller: Camera2Controller
+    private lateinit var capabilitiesDetector: CameraCapabilitiesDetector
+    private lateinit var cameraEngine: CameraEngine
+
+    private lateinit var gyroProcessor: GyroscopeProcessor
+    private lateinit var horizonLockEngine: HorizonLockEngine
+    private lateinit var stabilizationEngine: StabilizationEngine
+
+    private lateinit var lutManager: LutManager
+    private lateinit var graphicsEngine: GraphicsEngine
+    private lateinit var photoProcessingEngine: PhotoProcessingEngine
+    private lateinit var imageEnhancementEngine: ImageEnhancementEngine
+    private lateinit var photoCaptureEngine: PhotoCaptureEngine
+
+    private lateinit var trackingEngine: SubjectTrackingEngine
+    private lateinit var aiEngine: AIEngine
+
+    private lateinit var galleryManager: MediaGalleryManager
+    private lateinit var videoRecordingEngine: VideoRecordingEngine
+    private lateinit var lutAdapter: LutAdapter
+
+    private var activePanel = ActivePanel.NONE
+    private var colorGradeParams = ColorGradeParams()
+    private var cameraStarted = false
+    private var lastAutoEvMs = 0L
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val camOk = grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (camOk) {
+            startCameraSession()
+            if (grants[Manifest.permission.RECORD_AUDIO] != true &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+            ) {
+                Toast.makeText(this, "Microphone denied — video will record without audio.", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            Toast.makeText(this, getString(R.string.permission_rationale), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val importCubeLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lutManager.importCubeLut(uri)
+            .onSuccess { lut ->
+                settingsManager.update { it.copy(selectedLutId = lut.id) }
+                graphicsEngine.setLut(lut)
+                Toast.makeText(this, "Imported 3D LUT: ${lut.title} (${lut.size}³)", Toast.LENGTH_SHORT).show()
+            }
+            .onFailure { err ->
+                AlertDialog.Builder(this)
+                    .setTitle("Invalid .cube LUT")
+                    .setMessage(err.localizedMessage ?: "Unsupported LUT file format.")
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        enableImmersiveMode()
+
+        initEngines()
+        setupUiListeners()
+        observeFlows()
+        requestRequiredPermissions()
+    }
+
+    private fun enableImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, binding.root)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    private fun initEngines() {
+        settingsManager = CameraSettingsManager(this)
+        performanceManager = PerformanceManager(this)
+        manualControlsEngine = ManualControlsEngine()
+        camera2Controller = Camera2Controller(manualControlsEngine)
+        capabilitiesDetector = CameraCapabilitiesDetector(this)
+        cameraEngine = CameraEngine(this, capabilitiesDetector, manualControlsEngine, camera2Controller)
+
+        gyroProcessor = GyroscopeProcessor(this)
+        horizonLockEngine = HorizonLockEngine()
+        stabilizationEngine = StabilizationEngine(gyroProcessor, horizonLockEngine, performanceManager)
+
+        lutManager = LutManager(this)
+        graphicsEngine = GraphicsEngine(stabilizationEngine, performanceManager)
+        graphicsEngine.displayContext = this
+        photoProcessingEngine = PhotoProcessingEngine()
+        imageEnhancementEngine = ImageEnhancementEngine()
+        galleryManager = MediaGalleryManager(this)
+        photoCaptureEngine = PhotoCaptureEngine(
+            this,
+            galleryManager,
+            photoProcessingEngine,
+            imageEnhancementEngine,
+            lifecycleScope
+        )
+
+        trackingEngine = SubjectTrackingEngine()
+        aiEngine = AIEngine(trackingEngine, performanceManager).also { ai ->
+            ai.onSubjectFocusRequested = { nx, ny ->
+                runOnUiThread {
+                    if (settingsManager.state.value.aiTrackingEnabled) {
+                        cameraEngine.triggerFocusAndMetering(nx, ny, lockFocus = false)
+                    }
+                }
+            }
+        }
+
+        videoRecordingEngine = VideoRecordingEngine(this, galleryManager, performanceManager)
+
+        cameraEngine.setSurfaceProvider(graphicsEngine)
+        cameraEngine.setImageAnalyzer(aiEngine)
+        binding.glCameraView.attachGraphicsEngine(graphicsEngine)
+
+        // Sync initial settings into engines
+        val initSettings = settingsManager.state.value
+        performanceManager.setProfile(initSettings.performanceProfile)
+        stabilizationEngine.mode = initSettings.stabilizationMode
+        stabilizationEngine.strength = initSettings.stabilizationStrength
+        aiEngine.trackingEnabled = initSettings.aiTrackingEnabled
+        aiEngine.histogramEnabled = initSettings.showHistogram
+        graphicsEngine.setLut(lutManager.getLutById(initSettings.selectedLutId))
+        colorGradeParams = colorGradeParams.copy(
+            beforeAfterCompare = initSettings.beforeAfterCompare,
+            beforeAfterSplit = initSettings.beforeAfterSplit
+        )
+        graphicsEngine.setColorGradeParams(colorGradeParams)
+    }
+
+    private fun setupUiListeners() {
+        binding.glCameraView.onTapNormalized = { nx, ny ->
+            binding.trackingOverlayView.showFocusTap(nx, ny)
+            if (settingsManager.state.value.aiTrackingEnabled) {
+                trackingEngine.selectTargetAt(nx, ny)
+            }
+            cameraEngine.triggerFocusAndMetering(nx, ny)
+        }
+
+        binding.glCameraView.onPinchZoomScale = { scaleFactor ->
+            val currentZoom = manualControlsEngine.state.value.zoomRatio
+            cameraEngine.setZoomRatio(currentZoom * scaleFactor)
+        }
+
+        binding.glCameraView.onCompareSplitDragged = { split ->
+            colorGradeParams = colorGradeParams.copy(beforeAfterSplit = split)
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        }
+
+        binding.btnModePhoto.setOnClickListener { switchCaptureMode(CaptureMode.PHOTO) }
+        binding.btnModeVideo.setOnClickListener { switchCaptureMode(CaptureMode.VIDEO) }
+
+        binding.tabPro.setOnClickListener { togglePanel(ActivePanel.MANUAL) }
+        binding.tabLut.setOnClickListener { togglePanel(ActivePanel.LUT) }
+        binding.tabStabAi.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
+
+        binding.btnShutter.setOnClickListener { onPrimaryCapturePressed() }
+        binding.btnPauseResume.setOnClickListener {
+            when (videoRecordingEngine.state.value.status) {
+                RecordingStatus.RECORDING -> videoRecordingEngine.pauseRecording()
+                RecordingStatus.PAUSED -> videoRecordingEngine.resumeRecording()
+                else -> Unit
+            }
+        }
+
+        binding.btnSwitchCamera.setOnClickListener {
+            if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+                Toast.makeText(this, "Stop recording before switching camera.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            cameraEngine.switchFrontBack(this, settingsManager.state.value)
+            updateActiveLensMeta()
+        }
+
+        binding.btnFlash.setOnClickListener { cycleFlashOrTorch() }
+        binding.btnPerfHud.setOnClickListener {
+            settingsManager.update { it.copy(showDevPerfHud = !it.showDevPerfHud) }
+        }
+        binding.btnSettings.setOnClickListener { openSettingsDialog() }
+        binding.btnResFpsPill.setOnClickListener { openSettingsDialog() }
+        binding.btnStabPill.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
+
+        binding.btnGallery.setOnClickListener {
+            startActivity(Intent(this, GalleryActivity::class.java))
+        }
+
+        setupManualPanelListeners()
+        setupLutPanelListeners()
+        setupStabAiPanelListeners()
+    }
+
+    private fun setupManualPanelListeners() {
+        binding.btnAeModeToggle.setOnClickListener {
+            val lens = cameraEngine.getActiveLens()
+            if (lens?.supportsManualSensor != true) {
+                Toast.makeText(this, "Manual ISO/Shutter unsupported on this lens.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            manualControlsEngine.update { it.copy(isAutoExposure = !it.isAutoExposure) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        }
+
+        binding.btnAeLock.setOnClickListener {
+            manualControlsEngine.update { it.copy(aeLocked = !it.aeLocked) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        }
+
+        binding.seekIso.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val range = cameraEngine.getActiveLens()?.isoRange ?: return@simpleSeekListener
+            val iso = range.lower + ((range.upper - range.lower) * (p / 100f)).roundToInt()
+            manualControlsEngine.update { it.copy(isAutoExposure = false, manualIso = iso) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        })
+
+        binding.seekShutter.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val presets = manualControlsEngine.shutterPresetsNs
+            val ns = presets[p.coerceIn(0, presets.lastIndex)]
+            manualControlsEngine.update { it.copy(isAutoExposure = false, manualShutterNs = ns) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        })
+
+        binding.seekEv.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val range = cameraEngine.getActiveLens()?.aeCompensationRange ?: return@simpleSeekListener
+            val ev = range.lower + ((range.upper - range.lower) * (p / binding.seekEv.max.toFloat())).roundToInt()
+            manualControlsEngine.update { it.copy(evIndex = ev) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        })
+
+        binding.btnAfMfToggle.setOnClickListener {
+            val lens = cameraEngine.getActiveLens()
+            if (lens?.supportsManualFocus != true) {
+                Toast.makeText(this, "Manual focus unsupported on this lens.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            manualControlsEngine.update { it.copy(isAutoFocus = !it.isAutoFocus) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        }
+
+        binding.seekFocus.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val maxD = cameraEngine.getActiveLens()?.minFocusDistanceDiopters ?: return@simpleSeekListener
+            if (maxD <= 0f) return@simpleSeekListener
+            val diopters = (p / 100f) * maxD
+            manualControlsEngine.update { it.copy(isAutoFocus = false, manualFocusDiopters = diopters) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        })
+
+        binding.btnWbPresetCycle.setOnClickListener {
+            val entries = WhiteBalancePreset.entries
+            val cur = manualControlsEngine.state.value.whiteBalancePreset
+            val next = entries[(cur.ordinal + 1) % entries.size]
+            manualControlsEngine.update { it.copy(whiteBalancePreset = next, manualKelvin = next.kelvin) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        }
+
+        binding.seekWbKelvin.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val kelvin = 2000 + p * 100
+            val supportsManualWb = cameraEngine.getActiveLens()?.supportsManualPostProcessing == true
+            if (supportsManualWb) {
+                manualControlsEngine.update {
+                    it.copy(whiteBalancePreset = WhiteBalancePreset.MANUAL, manualKelvin = kelvin)
+                }
+                cameraEngine.applyManualControlsNow(settingsManager.state.value)
+            } else {
+                // Graceful fallback via GPU shader temperature when HAL lacks MANUAL_POST_PROCESSING
+                val normTemp = ((kelvin - 5500) / 4500f).coerceIn(-1f, 1f)
+                colorGradeParams = colorGradeParams.copy(temperature = normTemp)
+                graphicsEngine.setColorGradeParams(colorGradeParams)
+            }
+        })
+    }
+
+    private fun setupLutPanelListeners() {
+        lutAdapter = LutAdapter(
+            onSelect = { lut ->
+                val id = lut?.id ?: "none"
+                settingsManager.update { it.copy(selectedLutId = id) }
+                graphicsEngine.setLut(lut)
+                lutAdapter.submitLuts(lutManager.luts.value, id)
+            },
+            onToggleFavorite = { lut -> lutManager.toggleFavorite(lut.id) },
+            onDeleteCustom = { lut ->
+                lutManager.deleteCustomLut(lut.id)
+                if (settingsManager.state.value.selectedLutId == lut.id) {
+                    settingsManager.update { it.copy(selectedLutId = "none") }
+                    graphicsEngine.setLut(null)
+                }
+            }
+        )
+        binding.rvLuts.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        binding.rvLuts.adapter = lutAdapter
+
+        binding.btnImportLut.setOnClickListener {
+            importCubeLauncher.launch(arrayOf("*/*"))
+        }
+
+        binding.btnBeforeAfter.setOnClickListener {
+            val next = !colorGradeParams.beforeAfterCompare
+            colorGradeParams = colorGradeParams.copy(beforeAfterCompare = next)
+            binding.glCameraView.isCompareModeActive = next
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+            binding.btnBeforeAfter.text = if (next) "SPLIT ON" else "SPLIT OFF"
+            binding.btnBeforeAfter.setTextColor(
+                ContextCompat.getColor(this, if (next) R.color.sc_amber else R.color.sc_text_secondary)
+            )
+        }
+
+        binding.btnResetGrade.setOnClickListener {
+            colorGradeParams = ColorGradeParams()
+            binding.glCameraView.isCompareModeActive = false
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+            settingsManager.update { it.copy(selectedLutId = "none") }
+            graphicsEngine.setLut(null)
+            syncGradeSeekbarsToParams()
+        }
+
+        binding.seekLutIntensity.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            colorGradeParams = colorGradeParams.copy(lutIntensity = p / 100f)
+            binding.tvLutIntensity.text = "LUT Intensity: $p%"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekContrast.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val v = (p - 50) / 50f
+            colorGradeParams = colorGradeParams.copy(contrast = v)
+            binding.tvContrastLabel.text = "Contrast: ${(v * 100).roundToInt()}"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekSaturation.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val v = (p - 50) / 50f
+            colorGradeParams = colorGradeParams.copy(saturation = v)
+            binding.tvSaturationLabel.text = "Saturation: ${(v * 100).roundToInt()}"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekTemp.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val v = (p - 50) / 50f
+            colorGradeParams = colorGradeParams.copy(temperature = v)
+            binding.tvTempLabel.text = "Temperature: ${(v * 100).roundToInt()}"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekTintGrade.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val v = (p - 50) / 50f
+            colorGradeParams = colorGradeParams.copy(tint = v)
+            binding.tvTintGradeLabel.text = "Tint: ${(v * 100).roundToInt()}"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekHighlights.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val v = (p - 50) / 50f
+            colorGradeParams = colorGradeParams.copy(highlights = v)
+            binding.tvHighlightsLabel.text = "Highlights: ${(v * 100).roundToInt()}"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekShadows.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val v = (p - 50) / 50f
+            colorGradeParams = colorGradeParams.copy(shadows = v)
+            binding.tvShadowsLabel.text = "Shadows: ${(v * 100).roundToInt()}"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekSharpness.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            colorGradeParams = colorGradeParams.copy(sharpness = p / 100f)
+            binding.tvSharpnessLabel.text = "Sharpness: $p%"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+        binding.seekNoiseReduction.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            colorGradeParams = colorGradeParams.copy(noiseReduction = p / 100f)
+            binding.tvNrLabel.text = "Noise Reduction: $p%"
+            graphicsEngine.setColorGradeParams(colorGradeParams)
+        })
+    }
+
+    private fun setupStabAiPanelListeners() {
+        rebuildStabModeButtons()
+
+        binding.seekStabStrength.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
+            if (!fromUser) return@simpleSeekListener
+            val s = (p / 100f).coerceIn(0.1f, 1f)
+            stabilizationEngine.strength = s
+            binding.tvStabStrength.text = "Stabilization Strength: $p%"
+            settingsManager.update { it.copy(stabilizationStrength = s) }
+        })
+
+        binding.switchAiTracking.setOnCheckedChangeListener { _, checked ->
+            aiEngine.trackingEnabled = checked
+            if (!checked) {
+                trackingEngine.clearTarget()
+                binding.trackingOverlayView.updateSubjects(emptyList())
+            }
+            settingsManager.update { it.copy(aiTrackingEnabled = checked) }
+        }
+
+        binding.switchAiEnhance.setOnCheckedChangeListener { _, checked ->
+            settingsManager.update { it.copy(aiPhotoEnhanceEnabled = checked) }
+        }
+
+        binding.switchAiAeAssist.setOnCheckedChangeListener { _, checked ->
+            settingsManager.update { it.copy(aiAutoExposureAssist = checked) }
+        }
+
+        binding.switchGrid.setOnCheckedChangeListener { _, checked ->
+            binding.horizonLevelView.showGrid = checked
+            settingsManager.update { it.copy(showGrid = checked) }
+        }
+
+        binding.switchHorizonUi.setOnCheckedChangeListener { _, checked ->
+            binding.horizonLevelView.showHorizon = checked
+            settingsManager.update { it.copy(showHorizonIndicator = checked) }
+        }
+
+        binding.switchHistogram.setOnCheckedChangeListener { _, checked ->
+            aiEngine.histogramEnabled = checked
+            binding.histogramView.visibility = if (checked) View.VISIBLE else View.GONE
+            settingsManager.update { it.copy(showHistogram = checked) }
+        }
+    }
+
+    private fun rebuildStabModeButtons() {
+        binding.stabModesRow.removeAllViews()
+        val current = settingsManager.state.value.stabilizationMode
+        for (mode in StabilizationMode.entries) {
+            val chip = TextView(this).apply {
+                text = mode.label
+                textSize = 11f
+                setPadding(24, 12, 24, 12)
+                setBackgroundResource(R.drawable.bg_pill_glass)
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (mode == current) R.color.sc_emerald else R.color.sc_text_secondary
+                    )
+                )
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 12 }
+                layoutParams = lp
+                setOnClickListener {
+                    if (mode != StabilizationMode.OFF && mode != StabilizationMode.HARDWARE_ONLY && !gyroProcessor.hasGyroscope) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Gyroscope unavailable; falling back to Hardware OIS/EIS.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@setOnClickListener
+                    }
+                    val needsRebind = (mode == StabilizationMode.HARDWARE_ONLY) !=
+                        (settingsManager.state.value.stabilizationMode == StabilizationMode.HARDWARE_ONLY)
+                    stabilizationEngine.mode = mode
+                    settingsManager.update { it.copy(stabilizationMode = mode) }
+                    rebuildStabModeButtons()
+                    if (needsRebind && videoRecordingEngine.state.value.status == RecordingStatus.IDLE) {
+                        cameraEngine.bindCamera(this@MainActivity, settingsManager.state.value)
+                    }
+                }
+            }
+            binding.stabModesRow.addView(chip)
+        }
+    }
+
+    private fun observeFlows() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    settingsManager.state.collect { s ->
+                        renderSettingsUi(s)
+                    }
+                }
+                launch {
+                    manualControlsEngine.state.collect { m ->
+                        renderManualUi(m)
+                    }
+                }
+                launch {
+                    lutManager.luts.collect { list ->
+                        lutAdapter.submitLuts(list, settingsManager.state.value.selectedLutId)
+                    }
+                }
+                launch {
+                    horizonLockEngine.orientation.collect { ori ->
+                        binding.horizonLevelView.updateOrientation(ori)
+                    }
+                }
+                launch {
+                    aiEngine.results.collect { res ->
+                        val s = settingsManager.state.value
+                        binding.trackingOverlayView.updateSubjects(
+                            if (s.aiTrackingEnabled) res.subjects else emptyList()
+                        )
+                        if (s.showHistogram) {
+                            binding.histogramView.updateBins(res.histogramBins)
+                        }
+                        if (s.aiAutoExposureAssist && res.exposureAdvice.suggestedEvDelta != 0) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastAutoEvMs > 2500L && manualControlsEngine.state.value.isAutoExposure) {
+                                lastAutoEvMs = now
+                                val curEv = manualControlsEngine.state.value.evIndex
+                                manualControlsEngine.update {
+                                    it.copy(evIndex = curEv + res.exposureAdvice.suggestedEvDelta)
+                                }
+                                cameraEngine.applyManualControlsNow(s)
+                            }
+                        }
+                    }
+                }
+                launch {
+                    videoRecordingEngine.state.collect { rec ->
+                        renderRecordingUi(rec)
+                    }
+                }
+                launch {
+                    performanceManager.metrics.collect { m ->
+                        if (settingsManager.state.value.showDevPerfHud) {
+                            binding.tvDevPerfStats.text = buildString {
+                                appendLine("Preview: ${m.previewFps} FPS | Rec: ${m.recordingFps} FPS (Drop ${m.droppedFrames})")
+                                appendLine("GPU: ${m.gpuFrameTimeMs} ms | AI: ${m.aiInferenceTimeMs} ms (int ${m.adaptiveAiIntervalMs}ms)")
+                                appendLine("CPU: ${m.cpuUsagePercent}% | Heap: ${m.usedMemoryMb}/${m.maxMemoryMb} MB")
+                                appendLine("Thermal: ${m.thermalLevel.label} | ${m.activeResolution} @ ${m.activeBitrateMbps}M")
+                                append("Profile: ${m.activeProfile.displayName} | Sharp=${m.adaptiveSharpenEnabled}")
+                            }
+                        }
+                    }
+                }
+                launch {
+                    cameraEngine.events.collect { ev ->
+                        when (ev) {
+                            is SteadyCamEvent.Info -> Toast.makeText(this@MainActivity, ev.message, Toast.LENGTH_SHORT).show()
+                            is SteadyCamEvent.Warning -> Toast.makeText(this@MainActivity, ev.message, Toast.LENGTH_SHORT).show()
+                            is SteadyCamEvent.Error -> {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle(ev.title)
+                                    .setMessage(ev.detail)
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
+                        }
+                    }
+                }
+                launch {
+                    // Periodic 1s telemetry & 250ms recording timer tick
+                    var tickCount = 0
+                    while (isActive) {
+                        delay(250L)
+                        videoRecordingEngine.updateDurationTick()
+                        if (++tickCount % 4 == 0) {
+                            performanceManager.sampleAndPublish()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderSettingsUi(s: CameraSettingsState) {
+        val isVideo = s.captureMode == CaptureMode.VIDEO
+        binding.btnModePhoto.setTextColor(ContextCompat.getColor(this, if (!isVideo) R.color.sc_amber else R.color.sc_text_secondary))
+        binding.btnModeVideo.setTextColor(ContextCompat.getColor(this, if (isVideo) R.color.sc_amber else R.color.sc_text_secondary))
+
+        val recStatus = videoRecordingEngine.state.value.status
+        binding.btnShutter.setBackgroundResource(
+            when {
+                !isVideo -> R.drawable.bg_shutter_photo
+                recStatus == RecordingStatus.RECORDING || recStatus == RecordingStatus.PAUSED -> R.drawable.bg_shutter_recording
+                else -> R.drawable.bg_shutter_video
+            }
+        )
+
+        val lens = cameraEngine.getActiveLens()
+        val resolvedSize = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+        val resShort = if (resolvedSize.width >= 3840) "4K" else "${minOf(resolvedSize.width, resolvedSize.height)}p"
+        val codecTag = if (s.useHevc) "HEVC" else "AVC"
+        binding.btnResFpsPill.text = "$resShort • ${s.targetFps} • $codecTag"
+
+        binding.btnStabPill.text = when (s.stabilizationMode) {
+            StabilizationMode.OFF -> "STAB OFF"
+            StabilizationMode.HARDWARE_ONLY -> "OIS/EIS"
+            StabilizationMode.GYRO_CINEMATIC -> "GYRO EIS"
+            StabilizationMode.HORIZON_LEVEL -> "LVL ±45°"
+            StabilizationMode.HORIZON_LOCK -> "LOCK 360°"
+        }
+
+        binding.devPerfCard.visibility = if (s.showDevPerfHud) View.VISIBLE else View.GONE
+        binding.btnPerfHud.setTextColor(
+            ContextCompat.getColor(this, if (s.showDevPerfHud) R.color.sc_cyan else R.color.sc_text_secondary)
+        )
+        binding.histogramView.visibility = if (s.showHistogram) View.VISIBLE else View.GONE
+        binding.horizonLevelView.showGrid = s.showGrid
+        binding.horizonLevelView.showHorizon = s.showHorizonIndicator
+        binding.switchGrid.isChecked = s.showGrid
+        binding.switchHorizonUi.isChecked = s.showHorizonIndicator
+        binding.switchHistogram.isChecked = s.showHistogram
+        binding.switchAiTracking.isChecked = s.aiTrackingEnabled
+        binding.switchAiEnhance.isChecked = s.aiPhotoEnhanceEnabled
+        binding.switchAiAeAssist.isChecked = s.aiAutoExposureAssist
+        binding.tvStabStrength.text = "Stabilization Strength: ${(s.stabilizationStrength * 100).roundToInt()}%"
+        binding.seekStabStrength.progress = (s.stabilizationStrength * 100).roundToInt()
+        performanceManager.setProfile(s.performanceProfile)
+    }
+
+    private fun renderManualUi(m: com.example.steadycam.camera.ManualControlsState) {
+        val lens = m.activeLens
+        val isoText = if (m.isAutoExposure) "Auto (${m.telemetry.liveIso ?: "--"})" else "${m.manualIso}"
+        val shutText = if (m.isAutoExposure) {
+            "Auto (${m.telemetry.liveExposureTimeNs?.let { ManualControlsEngine.formatShutterSpeed(it) } ?: "--"})"
+        } else {
+            ManualControlsEngine.formatShutterSpeed(m.manualShutterNs)
+        }
+        val crop = stabilizationEngine.currentCropPercent
+        val aiCount = aiEngine.results.value.subjects.size
+        binding.tvTelemetryStrip.text =
+            "ISO $isoText  •  $shutText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
+
+        binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
+        binding.btnAeModeToggle.text = if (m.isAutoExposure) "AE: AUTO" else "AE: MANUAL"
+        binding.btnAeLock.text = if (m.aeLocked) "AE LOCKED" else "AE LOCK"
+        binding.btnAeLock.setTextColor(
+            ContextCompat.getColor(this, if (m.aeLocked) R.color.sc_amber else R.color.sc_text_secondary)
+        )
+
+        val manualSensorOk = lens?.supportsManualSensor == true
+        binding.seekIso.isEnabled = manualSensorOk
+        binding.seekShutter.isEnabled = manualSensorOk
+        binding.tvIsoLabel.text = if (manualSensorOk) "ISO: $isoText" else "ISO: Unsupported on this lens"
+        binding.tvShutterLabel.text = if (manualSensorOk) "Shutter: $shutText" else "Shutter: Unsupported on this lens"
+
+        binding.tvEvLabel.text = "Exposure Comp (EV): ${m.evIndex}"
+        val manualFocusOk = lens?.supportsManualFocus == true
+        binding.seekFocus.isEnabled = manualFocusOk
+        binding.tvFocusLabel.text = when {
+            !manualFocusOk -> "Focus: Fixed / Auto only"
+            m.isAutoFocus -> "Focus: Continuous AF"
+            else -> String.format("Manual Focus: %.2f D", m.manualFocusDiopters)
+        }
+
+        val wbExtra = if (m.whiteBalancePreset == WhiteBalancePreset.MANUAL) "${m.manualKelvin}K" else m.whiteBalancePreset.label
+        binding.tvWbLabel.text = "White Balance: $wbExtra"
+
+        binding.btnFlash.text = when {
+            m.torchEnabled -> "TORCH ON"
+            m.flashMode == ImageCapture.FLASH_MODE_ON -> "FLASH ON"
+            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "FLASH AUTO"
+            else -> "FLASH OFF"
+        }
+    }
+
+    private fun renderRecordingUi(rec: com.example.steadycam.video.RecordingUiState) {
+        when (rec.status) {
+            RecordingStatus.IDLE, RecordingStatus.FINALIZING -> {
+                binding.recordingBanner.visibility = View.GONE
+            }
+            RecordingStatus.RECORDING, RecordingStatus.PAUSED -> {
+                binding.recordingBanner.visibility = View.VISIBLE
+                val totalSec = (rec.durationMs / 1000L).toInt()
+                val prefix = if (rec.status == RecordingStatus.PAUSED) "⏸ PAUSED" else "● REC"
+                val micTag = if (rec.audioEnabled) "" else " • MUTE"
+                binding.tvRecordingTimer.text =
+                    String.format("%s %02d:%02d • %s%s", prefix, totalSec / 60, totalSec % 60, rec.resolutionLabel, micTag)
+                binding.btnPauseResume.text = if (rec.status == RecordingStatus.PAUSED) "RESUME" else "PAUSE"
+            }
+        }
+        renderSettingsUi(settingsManager.state.value)
+    }
+
+    private fun switchCaptureMode(mode: CaptureMode) {
+        if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+            Toast.makeText(this, "Finish recording before switching mode.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        settingsManager.update { it.copy(captureMode = mode) }
+        cameraEngine.applyManualControlsNow(settingsManager.state.value)
+    }
+
+    private fun togglePanel(panel: ActivePanel) {
+        activePanel = if (activePanel == panel) ActivePanel.NONE else panel
+        binding.panelManual.visibility = if (activePanel == ActivePanel.MANUAL) View.VISIBLE else View.GONE
+        binding.panelLut.visibility = if (activePanel == ActivePanel.LUT) View.VISIBLE else View.GONE
+        binding.panelStabAi.visibility = if (activePanel == ActivePanel.STAB_AI) View.VISIBLE else View.GONE
+    }
+
+    private fun onPrimaryCapturePressed() {
+        val settings = settingsManager.state.value
+        if (settings.captureMode == CaptureMode.PHOTO) {
+            val capture = cameraEngine.imageCapture ?: return
+            val activeLut = lutManager.getLutById(settings.selectedLutId)
+            val isFront = cameraEngine.getActiveLens()?.isFront == true
+            Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
+            photoCaptureEngine.capturePhoto(
+                imageCapture = capture,
+                executor = cameraEngine.captureExecutor,
+                activeLut = activeLut,
+                colorParams = colorGradeParams.copy(beforeAfterCompare = false),
+                aiEnhanceEnabled = settings.aiPhotoEnhanceEnabled,
+                isFrontCamera = isFront
+            ) { result ->
+                runOnUiThread {
+                    result.onSuccess { res ->
+                        val msg = if (res.wasProcessed) {
+                            "Saved Original + Graded${if (res.aiEnhanced) " (AI+)" else ""}"
+                        } else {
+                            "Photo saved"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        refreshGalleryThumbnail()
+                    }.onFailure { err ->
+                        Toast.makeText(this, "Capture failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        } else {
+            when (videoRecordingEngine.state.value.status) {
+                RecordingStatus.IDLE -> startVideoRecording()
+                RecordingStatus.RECORDING, RecordingStatus.PAUSED -> stopVideoRecording()
+                RecordingStatus.FINALIZING -> Unit
+            }
+        }
+    }
+
+    private fun startVideoRecording() {
+        val s = settingsManager.state.value
+        val lens = cameraEngine.getActiveLens()
+        val size: Size = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+        // Portrait viewfinder records in portrait dimensions or uses orientation hint cleanly:
+        val encW = minOf(size.width, size.height)
+        val encH = maxOf(size.width, size.height)
+
+        videoRecordingEngine.startRecording(
+            width = encW,
+            height = encH,
+            fps = s.targetFps,
+            bitrateMbps = s.videoBitrateMbps,
+            useHevc = s.useHevc,
+            wantAudio = s.recordAudio,
+            orientationHintDeg = 0,
+            onSurfaceReady = { surface ->
+                graphicsEngine.attachVideoEncoderSurface(surface, encW, encH, videoRecordingEngine)
+            },
+            onError = { err ->
+                runOnUiThread {
+                    Toast.makeText(this, "Recorder error: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+    }
+
+    private fun stopVideoRecording() {
+        videoRecordingEngine.stopRecording(
+            detachSurfaceCallback = {
+                graphicsEngine.attachVideoEncoderSurface(null, 1, 1, null)
+            },
+            onSaved = { res ->
+                runOnUiThread {
+                    res.onSuccess {
+                        Toast.makeText(this, "Video saved to Movies/SteadyCamPro", Toast.LENGTH_SHORT).show()
+                        refreshGalleryThumbnail()
+                    }.onFailure { err ->
+                        Toast.makeText(this, "Save failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    private fun cycleFlashOrTorch() {
+        val s = settingsManager.state.value
+        if (s.captureMode == CaptureMode.VIDEO) {
+            manualControlsEngine.update { it.copy(torchEnabled = !it.torchEnabled) }
+        } else {
+            val nextFlash = when (manualControlsEngine.state.value.flashMode) {
+                ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+                ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                else -> ImageCapture.FLASH_MODE_OFF
+            }
+            manualControlsEngine.update { it.copy(flashMode = nextFlash, torchEnabled = false) }
+        }
+        cameraEngine.applyManualControlsNow(s)
+    }
+
+    private fun openSettingsDialog() {
+        if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+            Toast.makeText(this, "Stop recording before changing video format settings.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        SettingsSheetHelper.show(
+            context = this,
+            settingsManager = settingsManager,
+            activeLens = cameraEngine.getActiveLens(),
+            report = cameraEngine.capabilityReport.value,
+            onRebindRequested = {
+                cameraEngine.bindCamera(this, settingsManager.state.value)
+                updateActiveLensMeta()
+            }
+        )
+    }
+
+    private fun requestRequiredPermissions() {
+        val req = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        val missing = req.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            startCameraSession()
+        } else {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun startCameraSession() {
+        if (cameraStarted) return
+        cameraStarted = true
+        graphicsEngine.start()
+        cameraEngine.initializeCapabilities()
+        cameraEngine.bindCamera(this, settingsManager.state.value)
+        buildLensButtons()
+        updateActiveLensMeta()
+        refreshGalleryThumbnail()
+    }
+
+    private fun buildLensButtons() {
+        binding.lensButtonsContainer.removeAllViews()
+        val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
+        val activeId = cameraEngine.activeCameraId.value
+        for (lens in lenses) {
+            val chip = TextView(this).apply {
+                text = lens.label.substringBefore(" (")
+                textSize = 11f
+                setPadding(18, 8, 18, 8)
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (lens.cameraId == activeId) R.color.sc_amber else R.color.sc_text_secondary
+                    )
+                )
+                setOnClickListener {
+                    if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) return@setOnClickListener
+                    cameraEngine.selectLens(lens.cameraId, this@MainActivity, settingsManager.state.value)
+                    buildLensButtons()
+                    updateActiveLensMeta()
+                }
+            }
+            binding.lensButtonsContainer.addView(chip)
+        }
+    }
+
+    private fun updateActiveLensMeta() {
+        val lens: CameraLensInfo? = cameraEngine.getActiveLens()
+        val isFront = lens?.isFront == true
+        graphicsEngine.setCameraOrientationMeta(isFront, if (isFront) 270 else 90)
+        aiEngine.isFrontCamera = isFront
+        val s = settingsManager.state.value
+        val resolved = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+        performanceManager.setVideoStreamInfo("${resolved.width}x${resolved.height}@${s.targetFps}", s.videoBitrateMbps * 1_000_000)
+        stabilizationEngine.aspectRatio = 9f / 16f
+        buildLensButtons()
+    }
+
+    private fun syncGradeSeekbarsToParams() {
+        binding.seekLutIntensity.progress = (colorGradeParams.lutIntensity * 100).roundToInt()
+        binding.seekContrast.progress = 50
+        binding.seekSaturation.progress = 50
+        binding.seekTemp.progress = 50
+        binding.seekTintGrade.progress = 50
+        binding.seekHighlights.progress = 50
+        binding.seekShadows.progress = 50
+        binding.seekSharpness.progress = 15
+        binding.seekNoiseReduction.progress = 0
+        binding.btnBeforeAfter.text = "SPLIT OFF"
+        lutAdapter.submitLuts(lutManager.luts.value, settingsManager.state.value.selectedLutId)
+    }
+
+    private fun refreshGalleryThumbnail() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val latest = galleryManager.queryAllMedia().firstOrNull() ?: return@launch
+            val thumb: Bitmap? = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    contentResolver.loadThumbnail(latest.uri, Size(128, 128), null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Images.Thumbnails.getThumbnail(
+                        contentResolver, latest.id, MediaStore.Images.Thumbnails.MINI_KIND, null
+                    )
+                }
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (thumb != null) binding.btnGallery.setImageBitmap(thumb)
+            }
+        }
+    }
+
+    private fun simpleSeekListener(onChange: (Int, Boolean) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) = onChange(progress, fromUser)
+        override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+        override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+    }
+
+    override fun onResume() {
+        super.onResume()
+        stabilizationEngine.start()
+        if (cameraStarted) refreshGalleryThumbnail()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (videoRecordingEngine.state.value.status == RecordingStatus.RECORDING ||
+            videoRecordingEngine.state.value.status == RecordingStatus.PAUSED
+        ) {
+            stopVideoRecording()
+        }
+        stabilizationEngine.stop()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        aiEngine.release()
+        imageEnhancementEngine.release()
+        graphicsEngine.release()
+        cameraEngine.release()
+        performanceManager.release()
+    }
+}

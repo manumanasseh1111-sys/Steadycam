@@ -1,0 +1,66 @@
+package com.example.steadycam.camera
+
+import android.util.Range
+import android.util.Rational
+import android.util.Size
+
+data class CameraLensInfo(
+    val cameraId: String,
+    val label: String,
+    val lensFacing: Int,
+    val isFront: Boolean,
+    val focalLengthsMm: FloatArray,
+    val hardwareLevelLabel: String,
+    val supportsManualSensor: Boolean,
+    val supportsManualPostProcessing: Boolean,
+    val supportsReadSensorSettings: Boolean,
+    val supportsOis: Boolean,
+    val supportsDeviceEis: Boolean,
+    val supportsManualFocus: Boolean,
+    val minFocusDistanceDiopters: Float,
+    val isoRange: Range<Int>?,
+    val exposureTimeRangeNs: Range<Long>?,
+    val aeCompensationRange: Range<Int>,
+    val aeCompensationStep: Rational,
+    val supportedAwbModes: List<Int>,
+    val supportedFpsRanges: List<Range<Int>>,
+    val supportedVideoSizes: List<Size>,
+    val supportedPhotoSizes: List<Size>,
+    val maxZoomRatio: Float,
+    val supports4k: Boolean,
+    val supports60Fps: Boolean,
+    val supports4k60Fps: Boolean
+)
+
+data class EncoderCapabilityReport(
+    val avcSupported: Boolean,
+    val hevcSupported: Boolean,
+    val avcMaxSize: Size?,
+    val hevcMaxSize: Size?,
+    val avcMaxBitrateBps: Int,
+    val hevcMaxBitrateBps: Int,
+    val avcSupports4k30: Boolean,
+    val avcSupports4k60: Boolean,
+    val hevcSupports4k60: Boolean,
+    val avcSupports1080p60: Boolean
+)
+
+data class SensorCapabilityReport(
+    val hasGyroscope: Boolean,
+    val hasUncalibratedGyro: Boolean,
+    val hasAccelerometer: Boolean,
+    val hasGameRotationVector: Boolean,
+    val hasRotationVector: Boolean,
+    val gyroName: String?,
+    val accelName: String?
+)
+
+data class DeviceCapabilityReport(
+    val deviceModel: String,
+    val hardwareSoC: String,
+    val totalRamMb: Long,
+    val glEsVersion: String,
+    val lenses: List<CameraLensInfo>,
+    val encoder: EncoderCapabilityReport,
+    val sensors: SensorCapabilityReport
+)

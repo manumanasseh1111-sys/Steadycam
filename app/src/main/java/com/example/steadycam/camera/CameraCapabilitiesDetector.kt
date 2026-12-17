@@ -1,0 +1,230 @@
+package com.example.steadycam.camera
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaRecorder
+import android.os.Build
+import android.util.Range
+import android.util.Rational
+import android.util.Size
+
+/**
+ * Inspects actual Camera2 characteristics, MediaCodec hardware encoders,
+ * motion sensors, and OpenGL ES capabilities on the running device.
+ */
+class CameraCapabilitiesDetector(private val context: Context) {
+
+    fun detectAll(): DeviceCapabilityReport {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        val totalRamMb = memInfo.totalMem / (1024L * 1024L)
+        val glEsVersion = am.deviceConfigurationInfo.glEsVersion
+
+        val lenses = detectCameraLenses()
+        val encoder = detectEncoderCapabilities()
+        val sensors = detectSensors()
+
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL} (${Build.HARDWARE})"
+        } else {
+            Build.HARDWARE
+        }
+
+        return DeviceCapabilityReport(
+            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+            hardwareSoC = soc,
+            totalRamMb = totalRamMb,
+            glEsVersion = glEsVersion,
+            lenses = lenses,
+            encoder = encoder,
+            sensors = sensors
+        )
+    }
+
+    private fun detectCameraLenses(): List<CameraLensInfo> {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val result = mutableListOf<CameraLensInfo>()
+        val ids = runCatching { manager.cameraIdList }.getOrNull() ?: return emptyList()
+
+        // First collect rear focal lengths to generate meaningful labels (0.6x / 1x / 2x etc.)
+        val rearFocalPrimary = ids.firstNotNullOfOrNull { id ->
+            runCatching {
+                val c = manager.getCameraCharacteristics(id)
+                if (c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
+                    c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+                } else null
+            }.getOrNull()
+        } ?: 4.7f
+
+        for (id in ids) {
+            runCatching {
+                val chars = manager.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                    ?: CameraCharacteristics.LENS_FACING_BACK
+                val isFront = facing == CameraCharacteristics.LENS_FACING_FRONT
+
+                val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+                    ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+                val hwLabel = when (hwLevel) {
+                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
+                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+                    CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> "EXTERNAL"
+                    else -> "LEGACY"
+                }
+
+                val supportsManualSensor =
+                    caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+                val supportsManualPost =
+                    caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING)
+                val supportsReadSettings =
+                    caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS)
+
+                val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                    ?: intArrayOf()
+                val supportsOis = oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+
+                val eisModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                    ?: intArrayOf()
+                val supportsDeviceEis = eisModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+
+                val minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                val supportsManualFocus = minFocus > 0f && supportsManualSensor
+
+                val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                val aeRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+                val aeStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) ?: Rational(1, 3)
+
+                val awbModes = (chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: intArrayOf()).toList()
+                val fpsRanges = (chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()).toList()
+
+                val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                val videoSizes = (map?.getOutputSizes(SurfaceTexture::class.java)
+                    ?: map?.getOutputSizes(MediaRecorder::class.java)
+                    ?: emptyArray()).toList()
+                val photoSizes = (map?.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()).toList()
+
+                val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+                val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    ?: floatArrayOf(rearFocalPrimary)
+
+                val supports4k = videoSizes.any { it.width >= 3840 && it.height >= 2160 }
+                val supports60Fps = fpsRanges.any { it.upper >= 60 }
+                val min4kFrameDurationNs = runCatching {
+                    val s4k = videoSizes.firstOrNull { it.width == 3840 && it.height == 2160 }
+                    if (s4k != null) map?.getOutputMinFrameDuration(SurfaceTexture::class.java, s4k) ?: 0L
+                    else Long.MAX_VALUE
+                }.getOrDefault(Long.MAX_VALUE)
+                val supports4k60 = supports4k && supports60Fps &&
+                    min4kFrameDurationNs in 1L..17_000_000L
+
+                val label = if (isFront) {
+                    "Front (${id})"
+                } else {
+                    val f = focalLengths.firstOrNull() ?: rearFocalPrimary
+                    val ratio = f / rearFocalPrimary
+                    when {
+                        id == "0" -> "1x Wide (${id})"
+                        ratio < 0.78f -> "0.6x Ultra-Wide (${id})"
+                        ratio > 1.55f -> String.format("%.1fx Tele (%s)", ratio, id)
+                        else -> "Rear (${id})"
+                    }
+                }
+
+                result += CameraLensInfo(
+                    cameraId = id,
+                    label = label,
+                    lensFacing = facing,
+                    isFront = isFront,
+                    focalLengthsMm = focalLengths,
+                    hardwareLevelLabel = hwLabel,
+                    supportsManualSensor = supportsManualSensor,
+                    supportsManualPostProcessing = supportsManualPost,
+                    supportsReadSensorSettings = supportsReadSettings,
+                    supportsOis = supportsOis,
+                    supportsDeviceEis = supportsDeviceEis,
+                    supportsManualFocus = supportsManualFocus,
+                    minFocusDistanceDiopters = minFocus,
+                    isoRange = isoRange,
+                    exposureTimeRangeNs = expRange,
+                    aeCompensationRange = aeRange,
+                    aeCompensationStep = aeStep,
+                    supportedAwbModes = awbModes,
+                    supportedFpsRanges = fpsRanges,
+                    supportedVideoSizes = videoSizes,
+                    supportedPhotoSizes = photoSizes,
+                    maxZoomRatio = maxZoom,
+                    supports4k = supports4k,
+                    supports60Fps = supports60Fps,
+                    supports4k60Fps = supports4k60
+                )
+            }
+        }
+        return result
+    }
+
+    private fun detectEncoderCapabilities(): EncoderCapabilityReport {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        var avcCap: MediaCodecInfo.VideoCapabilities? = null
+        var hevcCap: MediaCodecInfo.VideoCapabilities? = null
+
+        for (info in list) {
+            if (!info.isEncoder) continue
+            if (avcCap == null && info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }) {
+                avcCap = runCatching { info.getCapabilitiesForType("video/avc").videoCapabilities }.getOrNull()
+            }
+            if (hevcCap == null && info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) }) {
+                hevcCap = runCatching { info.getCapabilitiesForType("video/hevc").videoCapabilities }.getOrNull()
+            }
+        }
+
+        val avcMaxW = avcCap?.supportedWidths?.upper ?: 0
+        val avcMaxH = avcCap?.supportedHeights?.upper ?: 0
+        val hevcMaxW = hevcCap?.supportedWidths?.upper ?: 0
+        val hevcMaxH = hevcCap?.supportedHeights?.upper ?: 0
+
+        return EncoderCapabilityReport(
+            avcSupported = avcCap != null,
+            hevcSupported = hevcCap != null,
+            avcMaxSize = if (avcCap != null) Size(avcMaxW, avcMaxH) else null,
+            hevcMaxSize = if (hevcCap != null) Size(hevcMaxW, hevcMaxH) else null,
+            avcMaxBitrateBps = avcCap?.bitrateRange?.upper ?: 0,
+            hevcMaxBitrateBps = hevcCap?.bitrateRange?.upper ?: 0,
+            avcSupports4k30 = avcCap?.areSizeAndRateSupported(3840, 2160, 30.0) == true,
+            avcSupports4k60 = avcCap?.areSizeAndRateSupported(3840, 2160, 60.0) == true,
+            hevcSupports4k60 = hevcCap?.areSizeAndRateSupported(3840, 2160, 60.0) == true,
+            avcSupports1080p60 = avcCap?.areSizeAndRateSupported(1920, 1080, 60.0) == true
+        )
+    }
+
+    private fun detectSensors(): SensorCapabilityReport {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val uncalGyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val gameRot = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        val rot = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+
+        return SensorCapabilityReport(
+            hasGyroscope = gyro != null,
+            hasUncalibratedGyro = uncalGyro != null,
+            hasAccelerometer = accel != null,
+            hasGameRotationVector = gameRot != null,
+            hasRotationVector = rot != null,
+            gyroName = gyro?.name ?: uncalGyro?.name,
+            accelName = accel?.name
+        )
+    }
+}

@@ -1,0 +1,953 @@
+package com.example.steadycam.graphics
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES30
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Size
+import android.view.Surface
+import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceRequest
+import androidx.core.content.ContextCompat
+import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.stabilization.StabilizationEngine
+import com.example.steadycam.video.VideoRecordingEngine
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class GraphicsEngine(
+    private val stabilizationEngine: StabilizationEngine,
+    private val performanceManager: PerformanceManager
+) : Preview.SurfaceProvider {
+
+    private var glThread: HandlerThread? = null
+    private var glHandler: Handler? = null
+
+    private var eglCore: EglCore? = null
+
+    private var displaySurface: Surface? = null
+    private var displayEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    private var displayWidth = 1080
+    private var displayHeight = 1920
+
+    // Remember display requests received before GL initialization.
+    @Volatile
+    private var requestedDisplaySurface: Surface? = null
+
+    @Volatile
+    private var requestedDisplayWidth = 1080
+
+    @Volatile
+    private var requestedDisplayHeight = 1920
+
+    private var encoderSurface: Surface? = null
+    private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    private var encoderWidth = 1920
+    private var encoderHeight = 1080
+
+    private var videoRecorder: VideoRecordingEngine? = null
+
+    private var oesTextureId = 0
+    private var lutTextureId = 0
+
+    private var surfaceTexture: SurfaceTexture? = null
+    private var cameraSurface: Surface? = null
+
+    private var activeCameraSize = Size(1920, 1080)
+
+    private var programId = 0
+
+    private var uTexMatrixLoc = -1
+    private var uStabMatrixLoc = -1
+    private var uAspectScaleLoc = -1
+    private var uSourceTexLoc = -1
+    private var uLutTexLoc = -1
+    private var uHasLutLoc = -1
+    private var uLutSizeLoc = -1
+    private var uLutDomainMinLoc = -1
+    private var uLutDomainMaxLoc = -1
+    private var uLutIntensityLoc = -1
+    private var uContrastLoc = -1
+    private var uSaturationLoc = -1
+    private var uTemperatureLoc = -1
+    private var uTintLoc = -1
+    private var uHighlightsLoc = -1
+    private var uShadowsLoc = -1
+    private var uSharpnessLoc = -1
+    private var uNoiseReductionLoc = -1
+    private var uTexelSizeLoc = -1
+    private var uCompareEnabledLoc = -1
+    private var uCompareSplitLoc = -1
+
+    private val texMatrix = FloatArray(16)
+    private val stabMatrix = FloatArray(9)
+
+    private val quadVertices: FloatBuffer = ByteBuffer
+        .allocateDirect(16 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            put(
+                floatArrayOf(
+                    -1f, -1f, 0f, 0f,
+                    1f, -1f, 1f, 0f,
+                    -1f,  1f, 0f, 1f,
+                    1f,  1f, 1f, 1f
+                )
+            )
+            position(0)
+        }
+
+    @Volatile
+    private var currentLut: CubeLut? = null
+
+    @Volatile
+    private var pendingLutUpload = false
+
+    @Volatile
+    private var colorParams: ColorGradeParams = ColorGradeParams()
+
+    @Volatile
+    private var isFrontCamera = false
+
+    @Volatile
+    private var sensorOrientationDeg = 90
+
+    @Volatile
+    private var released = false
+
+    @Volatile
+    var displayContext: Context? = null
+
+    // ---------------------------------------------------------
+    // HELPERS
+    // ---------------------------------------------------------
+
+    // A 3x3 identity matrix, so the quad is never multiplied by zero.
+    private fun setIdentity3(m: FloatArray) {
+        java.util.Arrays.fill(m, 0f)
+        m[0] = 1f
+        m[4] = 1f
+        m[8] = 1f
+    }
+
+    // Returns [x, y, width, height] so the camera image fills the target
+    // without stretching (center-crop).
+    private fun coverViewport(viewW: Int, viewH: Int): IntArray {
+        val camW = activeCameraSize.width.coerceAtLeast(1)
+        val camH = activeCameraSize.height.coerceAtLeast(1)
+
+        // Sensor buffers are landscape; with 90/270 rotation the visible
+        // image is portrait, so swap width and height.
+        val rotated = sensorOrientationDeg % 180 != 0
+        val contentW = if (rotated) camH else camW
+        val contentH = if (rotated) camW else camH
+
+        val contentAspect = contentW.toFloat() / contentH
+        val viewAspect = viewW.toFloat() / viewH
+
+        var w = viewW
+        var h = viewH
+
+        if (contentAspect > viewAspect) {
+            w = (viewH * contentAspect).toInt()
+        } else {
+            h = (viewW / contentAspect).toInt()
+        }
+
+        return intArrayOf((viewW - w) / 2, (viewH - h) / 2, w, h)
+    }
+
+    // ---------------------------------------------------------
+    // OPENGL INITIALIZATION
+    // ---------------------------------------------------------
+
+    fun start() {
+        if (glThread != null) return
+
+        released = false
+
+        val thread = HandlerThread("SteadyCam-GL").apply {
+            start()
+        }
+
+        glThread = thread
+
+        val handler = Handler(thread.looper)
+        glHandler = handler
+
+        val latch = CountDownLatch(1)
+
+        handler.post {
+            try {
+                initGl()
+                applyRequestedDisplaySurface()
+            } catch (e: Exception) {
+                Log.e(TAG, "OpenGL initialization failed", e)
+            } finally {
+                latch.countDown()
+            }
+        }
+
+        if (!latch.await(3, TimeUnit.SECONDS)) {
+            Log.e(TAG, "OpenGL initialization timed out")
+        }
+    }
+
+    private fun initGl() {
+        val core = EglCore(recordable = true)
+        eglCore = core
+
+        val dummy = core.createOffscreenSurface(16, 16)
+        core.makeCurrent(dummy)
+
+        programId = CinematicShaders.compileProgram(
+            CinematicShaders.VERTEX_SHADER,
+            CinematicShaders.FRAGMENT_OES
+        )
+
+        uTexMatrixLoc =
+            GLES30.glGetUniformLocation(programId, "uTexMatrix")
+
+        uStabMatrixLoc =
+            GLES30.glGetUniformLocation(programId, "uStabMatrix")
+
+        uAspectScaleLoc =
+            GLES30.glGetUniformLocation(programId, "uAspectScale")
+
+        uSourceTexLoc =
+            GLES30.glGetUniformLocation(programId, "uSourceTex")
+
+        uLutTexLoc =
+            GLES30.glGetUniformLocation(programId, "uLutTex")
+
+        uHasLutLoc =
+            GLES30.glGetUniformLocation(programId, "uHasLut")
+
+        uLutSizeLoc =
+            GLES30.glGetUniformLocation(programId, "uLutSize")
+
+        uLutDomainMinLoc =
+            GLES30.glGetUniformLocation(programId, "uLutDomainMin")
+
+        uLutDomainMaxLoc =
+            GLES30.glGetUniformLocation(programId, "uLutDomainMax")
+
+        uLutIntensityLoc =
+            GLES30.glGetUniformLocation(programId, "uLutIntensity")
+
+        uContrastLoc =
+            GLES30.glGetUniformLocation(programId, "uContrast")
+
+        uSaturationLoc =
+            GLES30.glGetUniformLocation(programId, "uSaturation")
+
+        uTemperatureLoc =
+            GLES30.glGetUniformLocation(programId, "uTemperature")
+
+        uTintLoc =
+            GLES30.glGetUniformLocation(programId, "uTint")
+
+        uHighlightsLoc =
+            GLES30.glGetUniformLocation(programId, "uHighlights")
+
+        uShadowsLoc =
+            GLES30.glGetUniformLocation(programId, "uShadows")
+
+        uSharpnessLoc =
+            GLES30.glGetUniformLocation(programId, "uSharpness")
+
+        uNoiseReductionLoc =
+            GLES30.glGetUniformLocation(programId, "uNoiseReduction")
+
+        uTexelSizeLoc =
+            GLES30.glGetUniformLocation(programId, "uTexelSize")
+
+        uCompareEnabledLoc =
+            GLES30.glGetUniformLocation(programId, "uCompareEnabled")
+
+        uCompareSplitLoc =
+            GLES30.glGetUniformLocation(programId, "uCompareSplit")
+
+        val tex = IntArray(2)
+
+        GLES30.glGenTextures(2, tex, 0)
+
+        oesTextureId = tex[0]
+        lutTextureId = tex[1]
+
+        GLES30.glBindTexture(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            oesTextureId
+        )
+
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MIN_FILTER,
+            GLES30.GL_LINEAR
+        )
+
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MAG_FILTER,
+            GLES30.GL_LINEAR
+        )
+
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_S,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_T,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_3D,
+            lutTextureId
+        )
+
+        GLES30.glTexParameteri(
+            GLES30.GL_TEXTURE_3D,
+            GLES30.GL_TEXTURE_MIN_FILTER,
+            GLES30.GL_LINEAR
+        )
+
+        GLES30.glTexParameteri(
+            GLES30.GL_TEXTURE_3D,
+            GLES30.GL_TEXTURE_MAG_FILTER,
+            GLES30.GL_LINEAR
+        )
+
+        GLES30.glTexParameteri(
+            GLES30.GL_TEXTURE_3D,
+            GLES30.GL_TEXTURE_WRAP_S,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+
+        GLES30.glTexParameteri(
+            GLES30.GL_TEXTURE_3D,
+            GLES30.GL_TEXTURE_WRAP_T,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+
+        GLES30.glTexParameteri(
+            GLES30.GL_TEXTURE_3D,
+            GLES30.GL_TEXTURE_WRAP_R,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+
+        core.destroySurface(dummy)
+
+        val st = SurfaceTexture(oesTextureId)
+
+        st.setOnFrameAvailableListener(
+            { renderFrame() },
+            glHandler
+        )
+
+        surfaceTexture = st
+
+        Log.d(TAG, "OpenGL initialized successfully")
+    }
+
+    // ---------------------------------------------------------
+    // CAMERA X PREVIEW
+    // ---------------------------------------------------------
+
+    override fun onSurfaceRequested(request: SurfaceRequest) {
+        start()
+
+        val handler = glHandler ?: run {
+            Log.e(TAG, "GL handler unavailable")
+            return
+        }
+
+        val size = request.resolution
+        activeCameraSize = size
+
+        handler.post {
+            val st = surfaceTexture ?: run {
+                Log.e(TAG, "SurfaceTexture unavailable")
+                return@post
+            }
+
+            st.setDefaultBufferSize(
+                size.width,
+                size.height
+            )
+
+            cameraSurface?.release()
+
+            val newCamSurface = Surface(st)
+            cameraSurface = newCamSurface
+
+            val context = displayContext
+
+            if (context == null) {
+                Log.e(TAG, "Display context not set")
+                newCamSurface.release()
+                cameraSurface = null
+                return@post
+            }
+
+            request.provideSurface(
+                newCamSurface,
+                ContextCompat.getMainExecutor(context)
+            ) { result ->
+                Log.d(
+                    TAG,
+                    "CameraX surface result: ${result.resultCode}"
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // CAMERA ORIENTATION
+    // ---------------------------------------------------------
+
+    fun setCameraOrientationMeta(
+        isFront: Boolean,
+        sensorOrientation: Int
+    ) {
+        isFrontCamera = isFront
+        sensorOrientationDeg = sensorOrientation
+    }
+
+    // ---------------------------------------------------------
+    // DISPLAY SURFACE
+    // ---------------------------------------------------------
+
+    fun setDisplaySurface(
+        surface: Surface?,
+        width: Int,
+        height: Int
+    ) {
+        requestedDisplaySurface = surface
+        requestedDisplayWidth = width.coerceAtLeast(1)
+        requestedDisplayHeight = height.coerceAtLeast(1)
+
+        val handler = glHandler
+
+        if (handler == null) {
+            Log.d(TAG, "Display surface stored until GL starts")
+            return
+        }
+
+        handler.post {
+            applyRequestedDisplaySurface()
+        }
+    }
+
+    private fun applyRequestedDisplaySurface() {
+        val core = eglCore ?: return
+
+        val surface = requestedDisplaySurface
+
+        if (displayEglSurface != EGL14.EGL_NO_SURFACE) {
+            core.makeNothingCurrent()
+
+            core.destroySurface(displayEglSurface)
+
+            displayEglSurface = EGL14.EGL_NO_SURFACE
+        }
+
+        displaySurface = surface
+
+        displayWidth =
+            requestedDisplayWidth.coerceAtLeast(1)
+
+        displayHeight =
+            requestedDisplayHeight.coerceAtLeast(1)
+
+        if (surface != null && surface.isValid) {
+            try {
+                displayEglSurface =
+                    core.createWindowSurface(surface)
+
+                Log.d(
+                    TAG,
+                    "Display EGL surface created: ${displayWidth}x${displayHeight}"
+                )
+            } catch (e: Exception) {
+                displayEglSurface = EGL14.EGL_NO_SURFACE
+                Log.e(TAG, "Unable to create display EGL surface", e)
+            }
+        } else {
+            Log.d(TAG, "Display surface is not currently valid")
+        }
+    }
+
+    // ---------------------------------------------------------
+    // VIDEO ENCODER SURFACE
+    // ---------------------------------------------------------
+
+    fun attachVideoEncoderSurface(
+        surface: Surface?,
+        width: Int,
+        height: Int,
+        recorder: VideoRecordingEngine?
+    ) {
+        glHandler?.post {
+            val core = eglCore ?: return@post
+
+            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
+                core.makeNothingCurrent()
+
+                core.destroySurface(encoderEglSurface)
+
+                encoderEglSurface = EGL14.EGL_NO_SURFACE
+            }
+
+            encoderSurface = surface
+
+            encoderWidth = width.coerceAtLeast(1)
+            encoderHeight = height.coerceAtLeast(1)
+
+            videoRecorder = recorder
+
+            if (surface != null && surface.isValid) {
+                try {
+                    encoderEglSurface =
+                        core.createWindowSurface(surface)
+                } catch (e: Exception) {
+                    encoderEglSurface = EGL14.EGL_NO_SURFACE
+                    Log.e(TAG, "Encoder EGL surface creation failed", e)
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // LUT AND COLOR SETTINGS
+    // ---------------------------------------------------------
+
+    fun setLut(lut: CubeLut?) {
+        currentLut = lut
+        pendingLutUpload = true
+    }
+
+    fun setColorGradeParams(params: ColorGradeParams) {
+        colorParams = params
+    }
+
+    private fun uploadCurrentLut() {
+        val lut = currentLut ?: return
+
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_3D,
+            lutTextureId
+        )
+
+        val buffer = lut.toDirectByteBuffer()
+
+        GLES30.glTexImage3D(
+            GLES30.GL_TEXTURE_3D,
+            0,
+            GLES30.GL_RGBA8,
+            lut.size,
+            lut.size,
+            lut.size,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            buffer
+        )
+    }
+
+    // ---------------------------------------------------------
+    // CAMERA FRAME RENDERING
+    // ---------------------------------------------------------
+
+    private fun renderFrame() {
+        if (released) return
+
+        val core = eglCore ?: return
+        val st = surfaceTexture ?: return
+
+        val startNs = System.nanoTime()
+
+        val targetForUpdate = when {
+            displayEglSurface != EGL14.EGL_NO_SURFACE ->
+                displayEglSurface
+
+            encoderEglSurface != EGL14.EGL_NO_SURFACE ->
+                encoderEglSurface
+
+            else -> {
+                runCatching {
+                    core.makeCurrent(
+                        core.createOffscreenSurface(16, 16)
+                    )
+                    st.updateTexImage()
+                }.onFailure {
+                    Log.e(TAG, "Unable to update camera texture", it)
+                }
+                return
+            }
+        }
+
+        try {
+            core.makeCurrent(targetForUpdate)
+
+            st.updateTexImage()
+            st.getTransformMatrix(texMatrix)
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Camera frame update failed", e)
+            return
+        }
+
+        val frameTsNs = st.timestamp
+
+        if (pendingLutUpload) {
+            pendingLutUpload = false
+            uploadCurrentLut()
+        }
+
+        // Start from identity so the frame is never multiplied by zero.
+        setIdentity3(stabMatrix)
+
+        stabilizationEngine.computeTransformMatrix(
+            frameTimestampNs = frameTsNs,
+            isFrontCamera = isFrontCamera,
+            outMatrix3 = stabMatrix
+        )
+
+        // Safety: a valid matrix never has 0 in the bottom-right cell.
+        if (stabMatrix[8] == 0f) setIdentity3(stabMatrix)
+
+        // Render to phone display.
+        if (displayEglSurface != EGL14.EGL_NO_SURFACE) {
+            try {
+                if (targetForUpdate != displayEglSurface) {
+                    core.makeCurrent(displayEglSurface)
+                }
+
+                drawQuad(
+                    displayWidth,
+                    displayHeight,
+                    allowBeforeAfterCompare = true
+                )
+
+                core.swapBuffers(displayEglSurface)
+
+                performanceManager.onPreviewFrameRendered(
+                    System.nanoTime() - startNs
+                )
+
+            } catch (e: Exception) {
+                Log.e(TAG, "Display rendering failed", e)
+            }
+        }
+
+        // Render to video encoder.
+        val rec = videoRecorder
+
+        if (
+            encoderEglSurface != EGL14.EGL_NO_SURFACE &&
+            rec != null &&
+            rec.shouldEncodeFrame()
+        ) {
+            try {
+                core.makeCurrent(encoderEglSurface)
+
+                drawQuad(
+                    encoderWidth,
+                    encoderHeight,
+                    allowBeforeAfterCompare = false
+                )
+
+                val adjustedTsNs =
+                    rec.mapFramePresentationTimeNs(frameTsNs)
+
+                core.setPresentationTime(
+                    encoderEglSurface,
+                    adjustedTsNs
+                )
+
+                core.swapBuffers(encoderEglSurface)
+
+                rec.drainEncoderFrame()
+
+            } catch (e: Exception) {
+                Log.e(TAG, "Video rendering failed", e)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // OPENGL DRAWING
+    // ---------------------------------------------------------
+
+    private fun drawQuad(
+        viewW: Int,
+        viewH: Int,
+        allowBeforeAfterCompare: Boolean
+    ) {
+        // Fill the target with the camera image without stretching.
+        val vp = coverViewport(viewW, viewH)
+
+        // Clear the whole target first, then draw inside the cover viewport.
+        GLES30.glViewport(0, 0, viewW, viewH)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+
+        GLES30.glViewport(vp[0], vp[1], vp[2], vp[3])
+
+        GLES30.glUseProgram(programId)
+
+        quadVertices.position(0)
+
+        GLES30.glEnableVertexAttribArray(0)
+
+        GLES30.glVertexAttribPointer(
+            0,
+            2,
+            GLES30.GL_FLOAT,
+            false,
+            16,
+            quadVertices
+        )
+
+        quadVertices.position(2)
+
+        GLES30.glEnableVertexAttribArray(1)
+
+        GLES30.glVertexAttribPointer(
+            1,
+            2,
+            GLES30.GL_FLOAT,
+            false,
+            16,
+            quadVertices
+        )
+
+        GLES30.glUniformMatrix4fv(
+            uTexMatrixLoc,
+            1,
+            false,
+            texMatrix,
+            0
+        )
+
+        GLES30.glUniformMatrix3fv(
+            uStabMatrixLoc,
+            1,
+            false,
+            stabMatrix,
+            0
+        )
+
+        // FIX: the shader needs the aspect ratio of the area it draws into,
+        // so rotation from stabilization / horizon lock isn't stretched.
+        val drawAspect = vp[2].toFloat() / vp[3].toFloat()
+
+        if (drawAspect >= 1f) {
+            GLES30.glUniform2f(uAspectScaleLoc, drawAspect, 1f)
+        } else {
+            GLES30.glUniform2f(uAspectScaleLoc, 1f, 1f / drawAspect)
+        }
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+
+        GLES30.glBindTexture(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            oesTextureId
+        )
+
+        GLES30.glUniform1i(
+            uSourceTexLoc,
+            0
+        )
+
+        val lut = currentLut
+
+        if (lut != null) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+
+            GLES30.glBindTexture(
+                GLES30.GL_TEXTURE_3D,
+                lutTextureId
+            )
+
+            GLES30.glUniform1i(uLutTexLoc, 1)
+            GLES30.glUniform1i(uHasLutLoc, 1)
+
+            GLES30.glUniform1f(
+                uLutSizeLoc,
+                lut.size.toFloat()
+            )
+
+            GLES30.glUniform3fv(
+                uLutDomainMinLoc,
+                1,
+                lut.domainMin,
+                0
+            )
+
+            GLES30.glUniform3fv(
+                uLutDomainMaxLoc,
+                1,
+                lut.domainMax,
+                0
+            )
+
+        } else {
+            // Keep the 3D LUT sampler on its own unit (1) even with no LUT,
+            // so it never shares unit 0 with the external camera texture.
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTextureId)
+            GLES30.glUniform1i(uLutTexLoc, 1)
+            GLES30.glUniform1i(uHasLutLoc, 0)
+        }
+
+        // Always return to unit 0 before drawing.
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+
+        val p = colorParams
+
+        val sharp =
+            if (performanceManager.shouldRunSharpeningShader()) {
+                p.sharpness
+            } else {
+                0f
+            }
+
+        GLES30.glUniform1f(uLutIntensityLoc, p.lutIntensity)
+        GLES30.glUniform1f(uContrastLoc, p.contrast)
+        GLES30.glUniform1f(uSaturationLoc, p.saturation)
+        GLES30.glUniform1f(uTemperatureLoc, p.temperature)
+        GLES30.glUniform1f(uTintLoc, p.tint)
+        GLES30.glUniform1f(uHighlightsLoc, p.highlights)
+        GLES30.glUniform1f(uShadowsLoc, p.shadows)
+        GLES30.glUniform1f(uSharpnessLoc, sharp)
+        GLES30.glUniform1f(uNoiseReductionLoc, p.noiseReduction)
+
+        GLES30.glUniform2f(
+            uTexelSizeLoc,
+            1f / activeCameraSize.width.coerceAtLeast(1),
+            1f / activeCameraSize.height.coerceAtLeast(1)
+        )
+
+        val compareOn =
+            allowBeforeAfterCompare && p.beforeAfterCompare
+
+        GLES30.glUniform1i(
+            uCompareEnabledLoc,
+            if (compareOn) 1 else 0
+        )
+
+        GLES30.glUniform1f(
+            uCompareSplitLoc,
+            p.beforeAfterSplit
+        )
+
+        GLES30.glDrawArrays(
+            GLES30.GL_TRIANGLE_STRIP,
+            0,
+            4
+        )
+
+        // Log any OpenGL error to help with debugging.
+        val glErr = GLES30.glGetError()
+        if (glErr != GLES30.GL_NO_ERROR) {
+            Log.e(TAG, "GL error after draw: 0x${Integer.toHexString(glErr)}")
+        }
+
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+    }
+
+    // ---------------------------------------------------------
+    // RELEASE
+    // ---------------------------------------------------------
+
+    fun release() {
+        released = true
+
+        requestedDisplaySurface = null
+
+        val handler = glHandler
+
+        if (handler != null) {
+            val latch = CountDownLatch(1)
+
+            handler.post {
+                try {
+                    surfaceTexture?.setOnFrameAvailableListener(null)
+
+                    surfaceTexture?.release()
+                    surfaceTexture = null
+
+                    cameraSurface?.release()
+                    cameraSurface = null
+
+                    val core = eglCore
+
+                    if (core != null) {
+                        if (displayEglSurface != EGL14.EGL_NO_SURFACE) {
+                            core.destroySurface(displayEglSurface)
+                        }
+
+                        if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
+                            core.destroySurface(encoderEglSurface)
+                        }
+
+                        if (programId != 0) {
+                            GLES30.glDeleteProgram(programId)
+                        }
+
+                        if (oesTextureId != 0 || lutTextureId != 0) {
+                            GLES30.glDeleteTextures(
+                                2,
+                                intArrayOf(oesTextureId, lutTextureId),
+                                0
+                            )
+                        }
+
+                        core.release()
+                    }
+
+                    displayEglSurface = EGL14.EGL_NO_SURFACE
+                    encoderEglSurface = EGL14.EGL_NO_SURFACE
+
+                    eglCore = null
+                    programId = 0
+                    oesTextureId = 0
+                    lutTextureId = 0
+
+                } catch (e: Exception) {
+                    Log.e(TAG, "GL release error", e)
+                } finally {
+                    latch.countDown()
+                }
+            }
+
+            latch.await(1500, TimeUnit.MILLISECONDS)
+        }
+
+        glThread?.quitSafely()
+
+        glThread = null
+        glHandler = null
+    }
+
+    companion object {
+        private const val TAG = "GraphicsEngine"
+    }
+}

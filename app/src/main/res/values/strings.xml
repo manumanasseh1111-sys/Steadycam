@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SteadyCam Pro</string>
+    <string name="camera_title">STEADYCAM PRO</string>
+    <string name="gallery_title">Media Vault</string>
+    <string name="permission_rationale">SteadyCam Pro needs Camera and Microphone permissions for cinema video, manual controls, and AI tracking.</string>
+    <string name="import_lut">Import .cube</string>
+    <string name="no_media_found">No photos or videos recorded with SteadyCam Pro yet.</string>
+</resources>
