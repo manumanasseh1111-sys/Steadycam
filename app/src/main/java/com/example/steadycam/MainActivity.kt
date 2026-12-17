@@ -938,12 +938,20 @@ class MainActivity : AppCompatActivity() {
     private fun updateActiveLensMeta() {
         val lens: CameraLensInfo? = cameraEngine.getActiveLens()
         val isFront = lens?.isFront == true
-        graphicsEngine.setCameraOrientationMeta(isFront, if (isFront) 270 else 90)
+        val sensorOrientation = lens?.sensorOrientationDeg ?: 90
+        graphicsEngine.setCameraOrientationMeta(isFront, sensorOrientation)
         aiEngine.isFrontCamera = isFront
         val s = settingsManager.state.value
         val resolved = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
         performanceManager.setVideoStreamInfo("${resolved.width}x${resolved.height}@${s.targetFps}", s.videoBitrateMbps * 1_000_000)
-        stabilizationEngine.aspectRatio = 9f / 16f
+
+        // Stabilization operates in the camera stream's natural-orientation geometry.
+        // Use the active lens metadata instead of assuming every device is 9:16.
+        val isQuarterTurn = sensorOrientation % 180 != 0
+        val orientedWidth = if (isQuarterTurn) resolved.height else resolved.width
+        val orientedHeight = if (isQuarterTurn) resolved.width else resolved.height
+        stabilizationEngine.aspectRatio =
+            orientedWidth.toFloat() / orientedHeight.coerceAtLeast(1)
         buildLensButtons()
     }
 
