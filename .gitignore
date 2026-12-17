@@ -1,0 +1,27 @@
+# Android Studio
+*.iml
+.idea/
+.gradle/
+local.properties
+
+# Build files
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# System files
+.DS_Store
+
+# Signing credentials
+*.jks
+*.keystore
+*.pem
+*.p12
+key.properties
+secrets.properties
+
+# Environment and private configuration
+.env
+.env.*
+service-account*.json
