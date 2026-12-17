@@ -415,6 +415,8 @@ class GraphicsEngine(
                     TAG,
                     "CameraX transform: rotation=${info.rotationDegrees}, " +
                         "crop=${info.cropRect}, buffer=${size.width}x${size.height}, " +
+                        "hasCameraTransform=${info.hasCameraTransform()}, " +
+                        "mirroring=${info.isMirroring()}, " +
                         "sensorOrientation=$sensorOrientationDeg, front=$isFrontCamera"
                 )
             }
