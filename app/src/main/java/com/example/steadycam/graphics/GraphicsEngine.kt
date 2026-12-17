@@ -127,6 +127,9 @@ class GraphicsEngine(
     private var released = false
 
     @Volatile
+    private var loggedFrameTransform = false
+
+    @Volatile
     var displayContext: Context? = null
 
     // ---------------------------------------------------------
@@ -378,6 +381,7 @@ class GraphicsEngine(
 
         val size = request.resolution
         activeCameraSize = size
+        loggedFrameTransform = false
 
         handler.post {
             val st = surfaceTexture ?: run {
@@ -402,6 +406,17 @@ class GraphicsEngine(
                 newCamSurface.release()
                 cameraSurface = null
                 return@post
+            }
+
+            request.setTransformationInfoListener(
+                ContextCompat.getMainExecutor(context)
+            ) { info ->
+                Log.i(
+                    TAG,
+                    "CameraX transform: rotation=${info.rotationDegrees}, " +
+                        "crop=${info.cropRect}, buffer=${size.width}x${size.height}, " +
+                        "sensorOrientation=$sensorOrientationDeg, front=$isFrontCamera"
+                )
             }
 
             request.provideSurface(
@@ -606,6 +621,16 @@ class GraphicsEngine(
 
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
+            if (!loggedFrameTransform) {
+                loggedFrameTransform = true
+                Log.i(
+                    TAG,
+                    "SurfaceTexture matrix=${texMatrix.joinToString(prefix = "[", postfix = "]") { "%.4f".format(java.util.Locale.US, it) }}, " +
+                        "camera=${activeCameraSize.width}x${activeCameraSize.height}, " +
+                        "display=${displayWidth}x${displayHeight}, " +
+                        "encoder=${encoderWidth}x${encoderHeight}"
+                )
+            }
 
         } catch (e: Exception) {
             Log.e(TAG, "Camera frame update failed", e)
