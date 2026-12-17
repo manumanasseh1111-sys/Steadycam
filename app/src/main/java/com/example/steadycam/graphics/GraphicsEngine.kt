@@ -123,6 +123,10 @@ class GraphicsEngine(
     @Volatile
     private var sensorOrientationDeg = 90
 
+    // CameraX rotation needed for the current target/display orientation.
+    @Volatile
+    private var cameraRotationDegrees = 90
+
     @Volatile
     private var released = false
 
@@ -152,7 +156,7 @@ class GraphicsEngine(
 
         // Sensor buffers are landscape; with 90/270 rotation the visible
         // image is portrait, so swap width and height.
-        val rotated = sensorOrientationDeg % 180 != 0
+        val rotated = cameraRotationDegrees % 180 != 0
         val contentW = if (rotated) camH else camW
         val contentH = if (rotated) camW else camH
 
@@ -381,6 +385,7 @@ class GraphicsEngine(
 
         val size = request.resolution
         activeCameraSize = size
+        cameraRotationDegrees = sensorOrientationDeg
         loggedFrameTransform = false
 
         handler.post {
@@ -411,6 +416,13 @@ class GraphicsEngine(
             request.setTransformationInfoListener(
                 ContextCompat.getMainExecutor(context)
             ) { info ->
+                cameraRotationDegrees = info.rotationDegrees
+                val swapsAxes = info.rotationDegrees % 180 != 0
+                val orientedWidth = if (swapsAxes) size.height else size.width
+                val orientedHeight = if (swapsAxes) size.width else size.height
+                stabilizationEngine.aspectRatio =
+                    orientedWidth.toFloat() / orientedHeight.coerceAtLeast(1)
+
                 Log.i(
                     TAG,
                     "CameraX transform: rotation=${info.rotationDegrees}, " +
