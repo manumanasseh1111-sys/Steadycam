@@ -9,6 +9,7 @@ data class CameraLensInfo(
     val label: String,
     val lensFacing: Int,
     val isFront: Boolean,
+    val sensorOrientationDeg: Int,
     val focalLengthsMm: FloatArray,
     val hardwareLevelLabel: String,
     val supportsManualSensor: Boolean,
