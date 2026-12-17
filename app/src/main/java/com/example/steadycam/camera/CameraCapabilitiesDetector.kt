@@ -72,6 +72,8 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val facing = chars.get(CameraCharacteristics.LENS_FACING)
                     ?: CameraCharacteristics.LENS_FACING_BACK
                 val isFront = facing == CameraCharacteristics.LENS_FACING_FRONT
+                val sensorOrientationDeg =
+                    chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
 
                 val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
                 val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
@@ -148,6 +150,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     label = label,
                     lensFacing = facing,
                     isFront = isFront,
+                    sensorOrientationDeg = sensorOrientationDeg,
                     focalLengthsMm = focalLengths,
                     hardwareLevelLabel = hwLabel,
                     supportsManualSensor = supportsManualSensor,
