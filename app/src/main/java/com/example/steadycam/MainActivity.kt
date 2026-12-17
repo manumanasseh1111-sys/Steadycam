@@ -945,13 +945,6 @@ class MainActivity : AppCompatActivity() {
         val resolved = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
         performanceManager.setVideoStreamInfo("${resolved.width}x${resolved.height}@${s.targetFps}", s.videoBitrateMbps * 1_000_000)
 
-        // Stabilization operates in the camera stream's natural-orientation geometry.
-        // Use the active lens metadata instead of assuming every device is 9:16.
-        val isQuarterTurn = sensorOrientation % 180 != 0
-        val orientedWidth = if (isQuarterTurn) resolved.height else resolved.width
-        val orientedHeight = if (isQuarterTurn) resolved.width else resolved.height
-        stabilizationEngine.aspectRatio =
-            orientedWidth.toFloat() / orientedHeight.coerceAtLeast(1)
         buildLensButtons()
     }
 
