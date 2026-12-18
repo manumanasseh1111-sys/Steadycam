@@ -1,5 +1,7 @@
 package com.example.steadycam.ui
 
+import com.example.steadycam.core.CaptureOutputValidation
+
 import android.app.AlertDialog
 import android.content.Context
 import android.util.Size
@@ -70,10 +72,11 @@ object SettingsSheetHelper {
             area in 9_000_000L..16_000_000L
         }
         val largestPhotoSize = photoSizes.maxByOrNull { it.width.toLong() * it.height }
-        val standardJpeg48 = (largestPhotoSize?.width?.toLong() ?: 0L) *
-            (largestPhotoSize?.height?.toLong() ?: 0L) >= 44_000_000L
+        val standardJpeg48 = largestPhotoSize?.let {
+            CaptureOutputValidation.is48Mp(it.width, it.height)
+        } == true
         val maxPixelMode48 = activeLens?.maximumResolutionPhotoSizes.orEmpty().any {
-            it.width.toLong() * it.height >= 44_000_000L
+            CaptureOutputValidation.is48Mp(it.width, it.height)
         }
         val supports48mp = standardJpeg48 || maximumResolutionJpegAvailable
 
