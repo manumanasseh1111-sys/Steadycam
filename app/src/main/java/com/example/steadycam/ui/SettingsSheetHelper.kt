@@ -71,7 +71,7 @@ object SettingsSheetHelper {
         val standardJpeg48 = (largestPhotoSize?.width?.toLong() ?: 0L) *
             (largestPhotoSize?.height?.toLong() ?: 0L) >= 44_000_000L
         val maxPixelMode48 = activeLens?.maximumResolutionPhotoSizes.orEmpty().any {
-            it.width.toLong() * it.height >= 40_000_000L
+            it.width.toLong() * it.height >= 44_000_000L
         }
         val supports48mp = standardJpeg48 || maximumResolutionJpegAvailable
 
