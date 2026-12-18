@@ -94,6 +94,11 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS)
                 val supportsRawCapture =
                     caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+                val supportsUltraHighResolutionSensor =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        caps.contains(
+                            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR
+                        )
 
                 val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
                     ?: intArrayOf()
@@ -230,6 +235,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     supportsManualPostProcessing = supportsManualPost,
                     supportsReadSensorSettings = supportsReadSettings,
                     supportsRawCapture = supportsRawCapture,
+                    supportsUltraHighResolutionSensor = supportsUltraHighResolutionSensor,
                     supportsOis = supportsOis,
                     supportsDeviceEis = supportsDeviceEis,
                     supportsManualFocus = supportsManualFocus,
