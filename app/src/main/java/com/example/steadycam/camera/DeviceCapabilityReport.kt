@@ -41,7 +41,9 @@ data class CameraLensInfo(
     val maxZoomRatio: Float,
     val supports4k: Boolean,
     val supports60Fps: Boolean,
-    val supports4k60Fps: Boolean
+    val supports4k60Fps: Boolean,
+    /** High-speed constrained-session combinations reported by Camera2, e.g. 1920x1080@60-120fps. */
+    val constrainedHighSpeedVideoModes: List<String> = emptyList()
 )
 
 data class EncoderCapabilityReport(
