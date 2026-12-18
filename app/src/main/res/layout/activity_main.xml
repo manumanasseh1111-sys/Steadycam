@@ -650,6 +650,15 @@
                 </HorizontalScrollView>
 
                 <TextView
+                    android:id="@+id/tvStabModeDescription"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:text="Gyro EIS uses motion sensors to smooth camera movement."
+                    android:textColor="@color/sc_text_secondary"
+                    android:textSize="10sp" />
+
+                <TextView
                     android:id="@+id/tvStabStrength"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
