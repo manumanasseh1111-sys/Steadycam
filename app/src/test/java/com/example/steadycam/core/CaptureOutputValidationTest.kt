@@ -65,9 +65,16 @@ class CaptureOutputValidationTest {
             lastPresentationTimeUs = 1_966_667
         )
         val lowerResolution = verified.copy(width = 1920, height = 1080)
+        val requested30 = verified.copy(requestedFps = 30)
+        val justBelowThreshold = verified.copy(
+            frameCount = 118,
+            lastPresentationTimeUs = 1_983_333
+        )
 
         assertTrue(verified.verified4k60)
         assertFalse(adaptiveDrop.verified4k60)
         assertFalse(lowerResolution.verified4k60)
+        assertFalse(requested30.verified4k60)
+        assertFalse(justBelowThreshold.verified4k60)
     }
 }
