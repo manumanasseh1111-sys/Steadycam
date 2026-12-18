@@ -58,38 +58,13 @@ class StabilizationMathTest {
     }
 
     @Test
-    fun fullHorizonLockCropCoversEveryPossibleRollAngle() {
-        val aspect = 9f / 16f
-        val maxShift = 0.05f
-        val fullLockScale = StabilizationEngine.computeCropScaleForFullHorizonLock(
-            maxShiftUv = maxShift,
-            aspectRatio = aspect
+    fun horizonLockUsesNativeScaleToAvoidDigitalZoom() {
+        assertEquals(
+            "Horizon Lock must not digitally crop the source image",
+            1f,
+            StabilizationEngine.HORIZON_LOCK_NATIVE_SCALE,
+            0f
         )
-
-        for (degrees in 0..360 step 5) {
-            val angle = Math.toRadians(degrees.toDouble()).toFloat()
-            val angleSpecificScale = StabilizationEngine.computeCropScaleForTransform(
-                rotationRad = angle,
-                shiftX = maxShift,
-                shiftY = maxShift,
-                aspectRatio = aspect
-            )
-            assertTrue(
-                "Full-lock crop is insufficient at $degrees degrees",
-                fullLockScale + 0.001f >= angleSpecificScale
-            )
-        }
-    }
-
-    @Test
-    fun fullLockUsesTheMinimumDiagonalCropWhenTranslationIsDisabled() {
-        val aspect = 9f / 16f
-        val scale = StabilizationEngine.computeCropScaleForFullHorizonLock(
-            maxShiftUv = 0f,
-            aspectRatio = aspect
-        )
-        val expected = kotlin.math.sqrt(1f + (1f / aspect) * (1f / aspect))
-        assertEquals(expected, scale, 0.001f)
     }
 
     @Test
