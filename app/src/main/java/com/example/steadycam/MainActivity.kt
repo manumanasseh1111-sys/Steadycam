@@ -39,6 +39,7 @@ import com.example.steadycam.core.CameraSettingsManager
 import com.example.steadycam.core.CameraSettingsState
 import com.example.steadycam.core.CaptureMode
 import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.PhotoResolutionOption
 import com.example.steadycam.core.StabilizationMode
 import com.example.steadycam.core.SteadyCamEvent
 import com.example.steadycam.core.WhiteBalancePreset
@@ -875,12 +876,21 @@ class MainActivity : AppCompatActivity() {
             val activeLut = lutManager.getLutById(settings.selectedLutId)
             val isFront = cameraEngine.getActiveLens()?.isFront == true
             Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
+            val is48MpCapture = settings.photoResolution == PhotoResolutionOption.MP_48
+            val runAiEnhancement = settings.aiPhotoEnhanceEnabled && !is48MpCapture
+            if (is48MpCapture && settings.aiPhotoEnhanceEnabled) {
+                Toast.makeText(
+                    this,
+                    "48 MP original capture: AI processing is paused to preserve memory and full resolution.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             photoCaptureEngine.capturePhoto(
                 imageCapture = capture,
                 executor = cameraEngine.captureExecutor,
                 activeLut = activeLut,
                 colorParams = colorGradeParams.copy(beforeAfterCompare = false),
-                aiEnhanceEnabled = settings.aiPhotoEnhanceEnabled,
+                aiEnhanceEnabled = runAiEnhancement,
                 isFrontCamera = isFront
             ) { result ->
                 runOnUiThread {
