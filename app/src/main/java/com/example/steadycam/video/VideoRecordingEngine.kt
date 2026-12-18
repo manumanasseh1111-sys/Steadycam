@@ -287,11 +287,12 @@ class VideoRecordingEngine(
                 }
             }
 
-            val codec = runCatching { MediaCodec.createByCodecName(info.name) }
-                .getOrElse {
-                    failures += "${info.name}: ${it.message}"
-                    continue
-                }
+            val codec = try {
+                MediaCodec.createByCodecName(info.name)
+            } catch (t: Throwable) {
+                failures += "${info.name}: ${t.message}"
+                continue
+            }
             try {
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 return ConfiguredVideoEncoder(
