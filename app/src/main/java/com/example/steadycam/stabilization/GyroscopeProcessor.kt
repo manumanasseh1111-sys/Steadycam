@@ -8,6 +8,8 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 data class MotionSample(
     val timestampNs: Long,
@@ -15,6 +17,99 @@ data class MotionSample(
     val y: Float,
     val z: Float
 )
+
+data class MotionDelta(
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val z: Float = 0f
+)
+
+/**
+ * Frame-window gyro integration using the real timestamps of adjacent sensor
+ * samples. Gaps are rejected rather than stretching one sample across a frame.
+ */
+object GyroscopeMath {
+    private const val MAX_SAMPLE_GAP_NS = 40_000_000L
+    private const val MAX_FINAL_HOLD_NS = 12_000_000L
+    private const val MAX_FRAME_GAP_NS = 100_000_000L
+
+    fun integrate(
+        samples: List<MotionSample>,
+        fromNs: Long,
+        toNs: Long
+    ): MotionDelta {
+        if (toNs <= fromNs || toNs - fromNs > MAX_FRAME_GAP_NS || samples.isEmpty()) {
+            return MotionDelta()
+        }
+
+        val ordered = samples
+            .asSequence()
+            .filter {
+                it.timestampNs in (fromNs - MAX_SAMPLE_GAP_NS)..(toNs + MAX_FINAL_HOLD_NS) &&
+                    it.x.isFinite() && it.y.isFinite() && it.z.isFinite()
+            }
+            .sortedBy { it.timestampNs }
+            .distinctBy { it.timestampNs }
+            .toList()
+
+        if (ordered.size < 2) {
+            val only = ordered.firstOrNull() ?: return MotionDelta()
+            val start = max(fromNs, only.timestampNs)
+            val end = min(toNs, only.timestampNs + MAX_FINAL_HOLD_NS)
+            if (end <= start) return MotionDelta()
+            val dt = (end - start) / 1_000_000_000f
+            return MotionDelta(only.x * dt, only.y * dt, only.z * dt)
+        }
+
+        var totalX = 0.0
+        var totalY = 0.0
+        var totalZ = 0.0
+        var coveredUntil = fromNs
+
+        for (index in 0 until ordered.lastIndex) {
+            val a = ordered[index]
+            val b = ordered[index + 1]
+            val spanNs = b.timestampNs - a.timestampNs
+            if (spanNs <= 0L || spanNs > MAX_SAMPLE_GAP_NS) continue
+
+            val startNs = max(fromNs, a.timestampNs)
+            val endNs = min(toNs, b.timestampNs)
+            if (endNs <= startNs) continue
+
+            val startFraction = (startNs - a.timestampNs).toDouble() / spanNs
+            val endFraction = (endNs - a.timestampNs).toDouble() / spanNs
+            val dt = (endNs - startNs) / 1_000_000_000.0
+
+            fun interpolate(first: Float, second: Float, fraction: Double): Double =
+                first + (second - first) * fraction
+
+            val ax = interpolate(a.x, b.x, startFraction)
+            val ay = interpolate(a.y, b.y, startFraction)
+            val az = interpolate(a.z, b.z, startFraction)
+            val bx = interpolate(a.x, b.x, endFraction)
+            val by = interpolate(a.y, b.y, endFraction)
+            val bz = interpolate(a.z, b.z, endFraction)
+
+            totalX += (ax + bx) * 0.5 * dt
+            totalY += (ay + by) * 0.5 * dt
+            totalZ += (az + bz) * 0.5 * dt
+            coveredUntil = max(coveredUntil, endNs)
+        }
+
+        val last = ordered.lastOrNull { it.timestampNs <= toNs }
+        if (last != null && toNs - last.timestampNs in 1..MAX_FINAL_HOLD_NS) {
+            val startNs = max(max(fromNs, last.timestampNs), coveredUntil)
+            if (toNs > startNs) {
+                val dt = (toNs - startNs) / 1_000_000_000.0
+                totalX += last.x * dt
+                totalY += last.y * dt
+                totalZ += last.z * dt
+            }
+        }
+
+        return MotionDelta(totalX.toFloat(), totalY.toFloat(), totalZ.toFloat())
+    }
+}
 
 /**
  * Collects high-rate gyroscope and accelerometer measurements on a dedicated
@@ -226,38 +321,26 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
     }
 
     /**
-     * Extracts all gyroscope samples in (fromNs, toNs] for frame-synchronized integration,
-     * keeping the last sample at or before toNs as anchor if needed.
+     * Integrates angular velocity over one camera-frame interval using actual
+     * sensor timestamps. Keeps a short predecessor window for interpolation.
      */
-    fun drainGyroWindow(fromNs: Long, toNs: Long): List<MotionSample> {
-        synchronized(gyroLock) {
-            if (gyroBuffer.isEmpty()) return emptyList()
-            val out = ArrayList<MotionSample>(16)
-            while (gyroBuffer.isNotEmpty() && gyroBuffer.first().timestampNs <= fromNs - 50_000_000L) {
+    fun integrateGyroWindow(fromNs: Long, toNs: Long): MotionDelta {
+        if (toNs <= fromNs || toNs - fromNs > 100_000_000L) return MotionDelta()
+
+        val samples = synchronized(gyroLock) {
+            while (
+                gyroBuffer.size > 2 &&
+                gyroBuffer[1].timestampNs < fromNs - 40_000_000L
+            ) {
                 gyroBuffer.removeFirst()
             }
-            val it = gyroBuffer.iterator()
-            while (it.hasNext()) {
-                val s = it.next()
-                if (s.timestampNs in (fromNs + 1)..toNs) {
-                    out.add(s)
-                } else if (s.timestampNs > toNs) {
-                    break
-                }
+
+            gyroBuffer.filter {
+                it.timestampNs in (fromNs - 40_000_000L)..(toNs + 12_000_000L)
             }
-            // Remove consumed older samples while leaving recent ones for interpolation
-            while (gyroBuffer.isNotEmpty() && gyroBuffer.first().timestampNs < toNs - 20_000_000L) {
-                gyroBuffer.removeFirst()
-            }
-            // If no sample fell cleanly in the short window, return the closest recent sample
-            if (out.isEmpty() && gyroBuffer.isNotEmpty()) {
-                val closest = gyroBuffer.minByOrNull { abs(it.timestampNs - toNs) }
-                if (closest != null && abs(closest.timestampNs - toNs) < 60_000_000L) {
-                    out.add(closest)
-                }
-            }
-            return out
         }
+
+        return GyroscopeMath.integrate(samples, fromNs, toNs)
     }
 
     companion object {
