@@ -854,8 +854,28 @@ class MainActivity : AppCompatActivity() {
         binding.switchAiAeAssist.isChecked = s.aiAutoExposureAssist
         aiEngine.exposureAssistEnabled = s.aiAutoExposureAssist
         aiEngine.histogramEnabled = s.showHistogram
-        binding.tvStabStrength.text = "Stabilization Strength: ${(s.stabilizationStrength * 100).roundToInt()}%"
-        binding.seekStabStrength.progress = (s.stabilizationStrength * 100).roundToInt()
+        val strengthPercent = (s.stabilizationStrength * 100).roundToInt().coerceIn(10, 100)
+        binding.seekStabStrength.progress = strengthPercent
+        binding.seekStabStrength.isEnabled =
+            s.stabilizationMode == StabilizationMode.GYRO_CINEMATIC ||
+                s.stabilizationMode == StabilizationMode.HORIZON_LEVEL
+        binding.tvStabStrength.text = when (s.stabilizationMode) {
+            StabilizationMode.GYRO_CINEMATIC -> "Gyro EIS Strength: $strengthPercent%"
+            StabilizationMode.HORIZON_LEVEL -> "Horizon Level Strength: $strengthPercent%"
+            StabilizationMode.HORIZON_LOCK -> "Horizon Lock: full correction (strength fixed)"
+            StabilizationMode.HARDWARE_ONLY -> "Strength is controlled by camera hardware"
+            StabilizationMode.OFF -> "Strength is unavailable while stabilization is off"
+        }
+        val unavailableReason = stabilizationModeUnavailableReason(s.stabilizationMode)
+        binding.tvStabModeDescription.text = buildString {
+            append(s.stabilizationMode.description)
+            append("\\nSensors: ${stabilizationSensorSummary()}")
+            if (unavailableReason != null) append("\\nUnavailable: $unavailableReason")
+            if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+                append("\\nUses angle-aware crop to keep one coherent frame through full rotation.")
+            }
+            append("\\nPreview crop: ${stabilizationEngine.currentCropPercent}%")
+        }
         performanceManager.setProfile(s.performanceProfile)
     }
 
