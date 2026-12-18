@@ -82,6 +82,17 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun fullLockUsesTheMinimumDiagonalCropWhenTranslationIsDisabled() {
+        val aspect = 9f / 16f
+        val scale = StabilizationEngine.computeCropScaleForFullHorizonLock(
+            maxShiftUv = 0f,
+            aspectRatio = aspect
+        )
+        val expected = kotlin.math.sqrt(1f + (1f / aspect) * (1f / aspect))
+        assertEquals(expected, scale, 0.001f)
+    }
+
+    @Test
     fun fusedWorldUpVectorProducesCounterRotationAngle() {
         val thirtyDegrees = Math.toRadians(30.0).toFloat()
         val upX = kotlin.math.sin(thirtyDegrees)
