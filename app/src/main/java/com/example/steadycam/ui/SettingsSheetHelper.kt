@@ -193,7 +193,12 @@ object SettingsSheetHelper {
         }
 
         val tvReport = view.findViewById<TextView>(R.id.tvHardwareReport)
-        tvReport.text = buildHardwareSummary(report, activeLens, actualPreviewResolution)
+        tvReport.text = buildHardwareSummary(
+            report,
+            activeLens,
+            actualPreviewResolution,
+            fullSensorRawJpegAvailable
+        )
 
         AlertDialog.Builder(context)
             .setView(view)
@@ -302,7 +307,8 @@ object SettingsSheetHelper {
     private fun buildHardwareSummary(
         report: DeviceCapabilityReport?,
         lens: CameraLensInfo?,
-        actualPreviewResolution: Size?
+        actualPreviewResolution: Size?,
+        fullSensorRawJpegAvailable: Boolean
     ): String {
         if (report == null) return "Detecting device capabilities..."
         return buildString {
@@ -316,6 +322,7 @@ object SettingsSheetHelper {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
+                appendLine("  RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
                 appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
                 val has60AeRange = lens.supportedFpsRanges.any {
                     it.lower <= 60 && it.upper >= 60
