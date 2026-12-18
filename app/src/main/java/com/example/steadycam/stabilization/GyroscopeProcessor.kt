@@ -52,6 +52,7 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
 
     val hasGyroscope: Boolean get() = gyroSensor != null
     val hasAccelerometer: Boolean get() = accelSensor != null
+    val hasHorizonOrientation: Boolean get() = rotationVectorSensor != null
 
     fun start() {
         if (isRunning) return
