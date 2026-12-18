@@ -184,12 +184,22 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        val scale = computeCropScaleForTransform(
-            rotationRad = corrRollRad,
-            shiftX = tx,
-            shiftY = ty,
-            aspectRatio = aspectRatio
-        )
+        // A true 360-degree lock must reserve enough source image for the
+        // worst possible roll angle. Recomputing crop from the current angle
+        // causes visible zoom breathing as the phone rotates.
+        val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+            computeCropScaleForFullHorizonLock(
+                maxShiftUv = maxShiftUv,
+                aspectRatio = aspectRatio
+            )
+        } else {
+            computeCropScaleForTransform(
+                rotationRad = corrRollRad,
+                shiftX = tx,
+                shiftY = ty,
+                aspectRatio = aspectRatio
+            )
+        }
         currentCropPercent = (((scale - 1f) / scale) * 100f).toInt().coerceIn(0, 65)
 
         val invScale = 1f / scale
@@ -211,6 +221,36 @@ class StabilizationEngine(
     }
 
     companion object {
+        /**
+         * Computes a fixed crop for every possible 360-degree horizon-lock angle.
+         * This is the analytical worst-case rectangle fit, equivalent to reserving
+         * the frame's full diagonal, with extra room for the maximum EIS translation.
+         */
+        fun computeCropScaleForFullHorizonLock(
+            maxShiftUv: Float,
+            aspectRatio: Float
+        ): Float {
+            val aspect = aspectRatio.coerceIn(0.25f, 4f)
+            val aspectScaleX = if (aspect >= 1f) aspect else 1f
+            val aspectScaleY = if (aspect >= 1f) 1f else 1f / aspect
+            val shift = abs(maxShiftUv)
+
+            val availableX = (1f - 2f * shift / aspectScaleX).coerceAtLeast(0.05f)
+            val availableY = (1f - 2f * shift / aspectScaleY).coerceAtLeast(0.05f)
+
+            val worstRotationX = kotlin.math.sqrt(
+                1f + (aspectScaleY / aspectScaleX) * (aspectScaleY / aspectScaleX)
+            )
+            val worstRotationY = kotlin.math.sqrt(
+                1f + (aspectScaleX / aspectScaleY) * (aspectScaleX / aspectScaleY)
+            )
+
+            return max(
+                1f,
+                max(worstRotationX / availableX, worstRotationY / availableY)
+            ).coerceAtMost(2.5f)
+        }
+
         /**
          * Computes the minimum zoom scale >= 1.0 needed so that rotating by [rotationRad]
          * and shifting by ([shiftX], [shiftY]) keeps all 4 frame corners inside [0, 1]^2.
