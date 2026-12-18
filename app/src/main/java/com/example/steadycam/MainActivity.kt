@@ -930,15 +930,28 @@ class MainActivity : AppCompatActivity() {
                             res.capturedHeight,
                             megapixels
                         )
+                        val actualPixelCount =
+                            res.capturedWidth.toLong() * res.capturedHeight.toLong()
                         val msg = when {
+                            is48MpCapture && actualPixelCount < 44_000_000L ->
+                                "48 MP was requested, but the camera returned " + captureSize +
+                                    ". The original was saved; this session did not deliver a full 48 MP frame."
                             res.rawDngUri != null ->
-                                "Saved full-sensor JPEG + DNG • $captureSize"
+                                "Saved full-sensor JPEG + DNG • " + captureSize
                             res.wasProcessed ->
-                                "Saved Original + Graded${if (res.aiEnhanced) " (AI+)" else ""} • $captureSize"
+                                "Saved Original + Graded" + (if (res.aiEnhanced) " (AI+)" else "") + " • " + captureSize
                             else ->
-                                "Photo saved • $captureSize"
+                                "Photo saved • " + captureSize
                         }
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            this,
+                            msg,
+                            if (is48MpCapture && actualPixelCount < 44_000_000L) {
+                                Toast.LENGTH_LONG
+                            } else {
+                                Toast.LENGTH_SHORT
+                            }
+                        ).show()
                         refreshGalleryThumbnail()
                     }.onFailure { err ->
                         Toast.makeText(this, "Capture failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
