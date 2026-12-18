@@ -430,13 +430,20 @@ class CameraEngine(
             cameraInfo.getSupportedFrameRateRanges(baseSessionConfig)
         }.getOrDefault(emptySet())
 
+        // Photo mode does not inherit a previously selected video frame rate.
+        // Keep the camera preview/session at 30 FPS while still photography is active.
+        val sessionTargetFps = if (settings.captureMode == CaptureMode.VIDEO) {
+            settings.targetFps
+        } else {
+            30
+        }
         val exactRequestedRange = supportedSessionRanges.firstOrNull {
-            it.lower == settings.targetFps && it.upper == settings.targetFps
+            it.lower == sessionTargetFps && it.upper == sessionTargetFps
         }
         // Some Camera2 devices expose 30-60 rather than a fixed 60-60 AE range.
         // Prefer fixed 60 when available, otherwise use the narrowest range that
         // includes 60 so the HAL can reach 60 FPS when exposure permits.
-        val adaptiveRequestedRange = if (settings.targetFps >= 60) {
+        val adaptiveRequestedRange = if (sessionTargetFps >= 60) {
             supportedSessionRanges
                 .filter { it.lower <= 60 && it.upper >= 60 }
                 .minByOrNull { it.upper - it.lower }
@@ -454,7 +461,7 @@ class CameraEngine(
         negotiatedFrameRateRange = selectedRange
 
         if (settings.captureMode == CaptureMode.VIDEO &&
-            settings.targetFps >= 60 && requestedRange == null
+            sessionTargetFps >= 60 && requestedRange == null
         ) {
             _events.tryEmit(
                 SteadyCamEvent.Warning(
