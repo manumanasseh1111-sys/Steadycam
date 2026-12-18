@@ -58,6 +58,30 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun fullHorizonLockCropCoversEveryPossibleRollAngle() {
+        val aspect = 9f / 16f
+        val maxShift = 0.05f
+        val fullLockScale = StabilizationEngine.computeCropScaleForFullHorizonLock(
+            maxShiftUv = maxShift,
+            aspectRatio = aspect
+        )
+
+        for (degrees in 0..360 step 5) {
+            val angle = Math.toRadians(degrees.toDouble()).toFloat()
+            val angleSpecificScale = StabilizationEngine.computeCropScaleForTransform(
+                rotationRad = angle,
+                shiftX = maxShift,
+                shiftY = maxShift,
+                aspectRatio = aspect
+            )
+            assertTrue(
+                "Full-lock crop is insufficient at $degrees degrees",
+                fullLockScale + 0.001f >= angleSpecificScale
+            )
+        }
+    }
+
+    @Test
     fun fusedWorldUpVectorProducesCounterRotationAngle() {
         val thirtyDegrees = Math.toRadians(30.0).toFloat()
         val upX = kotlin.math.sin(thirtyDegrees)
