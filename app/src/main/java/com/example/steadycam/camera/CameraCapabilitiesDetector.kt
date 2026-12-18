@@ -18,6 +18,45 @@ import android.util.Rational
 import android.util.Size
 
 /**
+ * Selects a stable 1x reference without relying on CameraManager's camera-ID
+ * enumeration order. Prefer independently exposed rear sensors when present.
+ */
+internal object RearCameraReferenceSelector {
+    fun chooseIndex(
+        isLogicalMultiCamera: List<Boolean>,
+        equivalentFocalLengths35mm: List<Float?>,
+        rawFocalLengthsMm: List<Float?>
+    ): Int? {
+        if (isLogicalMultiCamera.isEmpty() ||
+            isLogicalMultiCamera.size != equivalentFocalLengths35mm.size ||
+            isLogicalMultiCamera.size != rawFocalLengthsMm.size
+        ) return null
+
+        val standaloneIndices = isLogicalMultiCamera.indices.filterNot { isLogicalMultiCamera[it] }
+        val candidateIndices = standaloneIndices.ifEmpty { isLogicalMultiCamera.indices.toList() }
+        val hasEquivalentValues = candidateIndices.any { index ->
+            equivalentFocalLengths35mm[index]?.let { it.isFinite() && it > 0f } == true
+        }
+        return candidateIndices
+            .filter { index ->
+                val score = if (hasEquivalentValues) {
+                    equivalentFocalLengths35mm[index]
+                } else {
+                    rawFocalLengthsMm[index]
+                }
+                score?.let { it.isFinite() && it > 0f } == true
+            }
+            .maxByOrNull { index ->
+                if (hasEquivalentValues) {
+                    equivalentFocalLengths35mm[index] ?: Float.NEGATIVE_INFINITY
+                } else {
+                    rawFocalLengthsMm[index] ?: Float.NEGATIVE_INFINITY
+                }
+            }
+    }
+}
+
+/**
  * Inspects actual Camera2 characteristics, MediaCodec hardware encoders,
  * motion sensors, and OpenGL ES capabilities on the running device.
  */
@@ -57,35 +96,48 @@ class CameraCapabilitiesDetector(private val context: Context) {
         val logicalPhysicalPairs = mutableListOf<Pair<String, String>>()
         val ids = runCatching { manager.cameraIdList }.getOrNull() ?: return emptyList()
 
-        // Establish the main rear camera reference using 35mm-equivalent focal
-        // length when available. Raw focal lengths alone are not comparable across
-        // sensors with different physical sizes.
-        val rearPrimaryEntry = ids.firstNotNullOfOrNull { id ->
+        // Do not assume CameraManager returns the main sensor first. On some
+        // OEM builds the auxiliary IDs are exposed in a different order, which
+        // incorrectly made the ultra-wide the 1x reference and broke normal
+        // zoom presets. Prefer the longest-equivalent-focal standalone rear
+        // sensor (the main wide module); use a logical rear only if no
+        // standalone rear entries are exposed.
+        val rearEntries = ids.mapNotNull { id ->
             runCatching {
                 val chars = manager.getCameraCharacteristics(id)
-                val capabilities =
-                    chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
-                val isLogicalRear = chars.get(CameraCharacteristics.LENS_FACING) ==
-                    CameraCharacteristics.LENS_FACING_BACK &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                    capabilities.contains(
-                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
-                    )
-                if (isLogicalRear) id to chars else null
-            }.getOrNull()
-        } ?: ids.firstNotNullOfOrNull { id ->
-            runCatching {
-                val chars = manager.getCameraCharacteristics(id)
-                if (chars.get(CameraCharacteristics.LENS_FACING) ==
+                if (chars.get(CameraCharacteristics.LENS_FACING) !=
                     CameraCharacteristics.LENS_FACING_BACK
-                ) id to chars else null
+                ) {
+                    null
+                } else {
+                    val capabilities =
+                        chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+                    val isLogical = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                        capabilities.contains(
+                            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+                        )
+                    Triple(id, chars, isLogical)
+                }
             }.getOrNull()
         }
+        val rearEquivalentScores = rearEntries.map { (_, chars, _) ->
+            equivalentFocalLength35mm(chars)
+        }
+        val rearRawFocalScores = rearEntries.map { (_, chars, _) ->
+            chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                ?.maxOrNull()
+        }
+        val rearPrimaryIndex = RearCameraReferenceSelector.chooseIndex(
+            isLogicalMultiCamera = rearEntries.map { it.third },
+            equivalentFocalLengths35mm = rearEquivalentScores,
+            rawFocalLengthsMm = rearRawFocalScores
+        )
+        val rearPrimaryEntry = rearPrimaryIndex?.let { rearEntries[it] }
         val rearPrimaryId = rearPrimaryEntry?.first
         val rearPrimaryCharacteristics = rearPrimaryEntry?.second
         val rearFocalPrimary = rearPrimaryCharacteristics
             ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-            ?.firstOrNull() ?: 4.7f
+            ?.maxOrNull() ?: 4.7f
         val rearEquivalentPrimary =
             rearPrimaryCharacteristics?.let(::equivalentFocalLength35mm)
 
