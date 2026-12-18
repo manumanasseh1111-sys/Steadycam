@@ -5,6 +5,7 @@ on:
     branches:
       - fix/steadycam-capability-honesty
       - fix/steadycam-device-test-round2
+      - fix/steadycam-ultrawide-horizon360-dec18
   pull_request:
     branches:
       - main
