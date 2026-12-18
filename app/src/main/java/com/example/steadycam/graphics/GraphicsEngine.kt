@@ -813,7 +813,8 @@ class GraphicsEngine(
                 drawQuad(
                     displayWidth,
                     displayHeight,
-                    allowBeforeAfterCompare = true
+                    allowBeforeAfterCompare = true,
+                    captureFocusTransform = true
                 )
 
                 core.swapBuffers(displayEglSurface)
@@ -871,7 +872,8 @@ class GraphicsEngine(
         viewW: Int,
         viewH: Int,
         allowBeforeAfterCompare: Boolean,
-        rotateOutput90: Boolean = false
+        rotateOutput90: Boolean = false,
+        captureFocusTransform: Boolean = false
     ) {
         // For portrait recording we encode landscape-sized pixels and set the MP4
         // orientation hint. The output is already rotated into that landscape
@@ -941,7 +943,9 @@ class GraphicsEngine(
             vp[2].toFloat() / vp[3].toFloat()
         }
 
-        if (!rotateOutput90 && drawAspect.isFinite() && drawAspect > 0f) {
+        if (captureFocusTransform && !rotateOutput90 &&
+            drawAspect.isFinite() && drawAspect > 0f
+        ) {
             val aspectScaleX = if (drawAspect >= 1f) drawAspect else 1f
             val aspectScaleY = if (drawAspect >= 1f) 1f else 1f / drawAspect
             focusPreviewTransform = FocusPreviewTransform(
