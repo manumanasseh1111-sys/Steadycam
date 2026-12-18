@@ -761,6 +761,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         settingsManager.update { it.copy(captureMode = mode) }
+        // Rebind so video mode can drop the still-capture stream and use
+        // a lighter repeating-session configuration for high frame rates.
+        cameraEngine.bindCamera(this, settingsManager.state.value)
+        updateActiveLensMeta()
         cameraEngine.applyManualControlsNow(settingsManager.state.value)
     }
 
