@@ -59,21 +59,34 @@ class StabilizationMathTest {
     }
 
     @Test
-    fun horizonLockUsesRotationSafeCropForExpandedWideAngleSource() {
+    fun horizonLockUsesOneFixedDiagonalCropForTheEntire360Degrees() {
         val portraitAspect = 9f / 16f
-        val scaleAtZero = StabilizationEngine.computeCropScaleForTransform(
-            0f, 0f, 0f, portraitAspect
+        val fixedScale = StabilizationEngine.computeCropScaleForFullHorizonLock(
+            maxShiftUv = 0f,
+            aspectRatio = portraitAspect
         )
-        val scaleAtNinety = StabilizationEngine.computeCropScaleForTransform(
-            (PI / 2.0).toFloat(), 0f, 0f, portraitAspect
-        )
-        val effectiveMainCameraEquivalent = 0.6f * scaleAtNinety
+        val expectedDiagonal = kotlin.math.sqrt(1f + (1f / portraitAspect) * (1f / portraitAspect))
 
-        assertEquals(1f, scaleAtZero, 0.001f)
-        assertTrue("A 90-degree roll needs a safety crop from the wide frame", scaleAtNinety > 1.7f)
+        assertEquals("The fixed crop should match the portrait frame diagonal", expectedDiagonal, fixedScale, 0.001f)
+        assertTrue("A full 360-degree lock needs a diagonal safety crop", fixedScale > 1.9f)
+
+        for (degrees in 0..360 step 5) {
+            val angleSpecificScale = StabilizationEngine.computeCropScaleForTransform(
+                Math.toRadians(degrees.toDouble()).toFloat(),
+                0f,
+                0f,
+                portraitAspect
+            )
+            assertTrue(
+                "The fixed full-lock crop must cover the frame at $degrees degrees",
+                fixedScale + 0.001f >= angleSpecificScale
+            )
+        }
+
+        val effectiveMainCameraEquivalent = 0.6f * fixedScale
         assertTrue(
-            "A 0.6x optical source with the 90-degree safety crop should remain close to the main 1x field of view",
-            effectiveMainCameraEquivalent < 1.2f
+            "The 0.6x optical source should remain reasonably wide after full-rotation safety crop",
+            effectiveMainCameraEquivalent < 1.25f
         )
     }
 
