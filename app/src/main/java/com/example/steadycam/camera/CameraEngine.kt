@@ -466,10 +466,28 @@ class CameraEngine(
                 if (resolvedLens == null) {
                     _activeCameraId.value = previousActiveCameraId
                     manualControlsEngine.update { previousManualControls }
+                    val requestedFactor = initialLogicalZoomRatio
+                        ?: CameraZoomPresets.opticalFactor(chosenLens)
+                    val requestedIsUltraWide = requestedFactor <= 0.8f
+                    val cameraXIds = runCatching {
+                        provider.availableCameraInfos.mapNotNull { info ->
+                            runCatching { info.cameraId }.getOrNull()
+                        }.joinToString()
+                    }.getOrDefault("unavailable")
+                    val failureTitle = if (requestedIsUltraWide) {
+                        "Ultra-Wide Camera Unavailable"
+                    } else {
+                        "Rear Camera Route Unavailable"
+                    }
+                    val failureMessage =
+                        "CameraX could not select ${chosenLens.label} " +
+                            "(camera ID ${chosenLens.cameraId}, logical ${chosenLens.logicalCameraId}). " +
+                            "CameraX exposed IDs: $cameraXIds. The previous camera remains active."
+                    Log.e(TAG, failureMessage)
                     _events.tryEmit(
                         SteadyCamEvent.Error(
-                            "Ultra-Wide Camera Unavailable",
-                            "CameraX could not select the requested 0.6x lens. The previous camera remains active; no 1x fallback was reported as 0.6x.",
+                            failureTitle,
+                            failureMessage,
                             false
                         )
                     )
