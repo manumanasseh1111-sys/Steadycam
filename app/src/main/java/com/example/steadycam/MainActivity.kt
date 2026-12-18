@@ -103,6 +103,7 @@ class MainActivity : AppCompatActivity() {
     private var lastAutoEvMs = 0L
     private var preHorizonLockCameraId: String? = null
     private var preHorizonLockZoomRatio: Float? = null
+    private var horizonWideFallbackToastShown = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -634,6 +635,7 @@ class MainActivity : AppCompatActivity() {
                             mode != StabilizationMode.HORIZON_LOCK
 
                     if (enteringHorizonLock) {
+                        horizonWideFallbackToastShown = false
                         preHorizonLockCameraId = activeLens?.cameraId
                         preHorizonLockZoomRatio = activeZoom
                         val ultraWide = CameraZoomPresets.bestLensForPreset(
@@ -657,6 +659,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         targetZoom = 0.6f
                     } else if (leavingHorizonLock) {
+                        horizonWideFallbackToastShown = false
                         targetCameraId = preHorizonLockCameraId ?: activeLens?.cameraId
                         targetZoom = preHorizonLockZoomRatio ?: 1f
                     }
@@ -909,6 +912,22 @@ class MainActivity : AppCompatActivity() {
             "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
+        if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+            val activeLensIsUltraWide = CameraZoomPresets.opticalFactor(lens) <= 0.75f
+            val logicalCameraReachedWideZoom = m.zoomRatio <= 0.75f
+            if (!activeLensIsUltraWide && !logicalCameraReachedWideZoom &&
+                !horizonWideFallbackToastShown
+            ) {
+                horizonWideFallbackToastShown = true
+                Toast.makeText(
+                    this,
+                    "CameraX cannot access this phone's 0.6x ultra-wide feed. Horizon Lock is using a tighter crop.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        } else {
+            horizonWideFallbackToastShown = false
+        }
         val zoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
         if (binding.seekZoomPreset.progress != zoomIndex) binding.seekZoomPreset.progress = zoomIndex
         binding.btnAeModeToggle.text = if (m.isAutoExposure) "AE: AUTO" else "AE: MANUAL"
