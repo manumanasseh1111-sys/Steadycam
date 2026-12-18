@@ -439,7 +439,15 @@ class GraphicsEngine(
 
         val size = request.resolution
         activeCameraSize = size
+        activeCameraCropSize = size
         cameraRotationDegrees = sensorOrientationDeg
+        // A lens switch or camera rebind can issue a new SurfaceRequest while
+        // the old CameraX crop/rotation matrix is still cached. Start the new
+        // producer with identity and replace it as soon as transformation info
+        // for this request arrives; never apply the previous lens's transform.
+        cameraXAdditionalTransform = FloatArray(16).apply {
+            Matrix.setIdentityM(this, 0)
+        }
         loggedFrameTransform = false
 
         handler.post {
