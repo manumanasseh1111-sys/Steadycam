@@ -161,12 +161,23 @@ class Camera2ProCaptureEngine(
 
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
+                    if (finished.get()) {
+                        device.close()
+                        return
+                    }
                     cameraDevice = device
                     try {
-                        device.createCaptureSession(
-                            listOf(reader.surface),
-                            object : CameraCaptureSession.StateCallback() {
+                        createStillCaptureSession(
+                            device = device,
+                            surface = reader.surface,
+                            maximumResolutionPixelMode = maximumResolutionPixelMode,
+                            handler = handler,
+                            callback = object : CameraCaptureSession.StateCallback() {
                                 override fun onConfigured(session: CameraCaptureSession) {
+                                    if (finished.get()) {
+                                        session.close()
+                                        return
+                                    }
                                     captureSession = session
                                     try {
                                         val characteristics =
@@ -265,8 +276,7 @@ class Camera2ProCaptureEngine(
                                         )
                                     ))
                                 }
-                            },
-                            handler
+                            }
                         )
                     } catch (t: Throwable) {
                         finish(Result.failure(t))
@@ -286,6 +296,43 @@ class Camera2ProCaptureEngine(
         } catch (t: Throwable) {
             Log.e(TAG, "Unable to start native 48MP capture", t)
             finish(Result.failure(t))
+        }
+    }
+
+    /**
+     * Android 12 maximum-resolution JPEG streams must be explicitly associated
+     * with SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION in OutputConfiguration.
+     * Setting the pixel mode only on CaptureRequest is not sufficient.
+     */
+    private fun createStillCaptureSession(
+        device: CameraDevice,
+        surface: Surface,
+        maximumResolutionPixelMode: Boolean,
+        handler: Handler,
+        callback: CameraCaptureSession.StateCallback
+    ) {
+        if (maximumResolutionPixelMode) {
+            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                "Maximum-resolution JPEG requires Android 12 or newer."
+            }
+            val output = OutputConfiguration(surface).apply {
+                addSensorPixelModeUsed(
+                    CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+                )
+            }
+            val configuration = SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR,
+                listOf(output),
+                Executor { command -> handler.post(command) },
+                callback
+            )
+            device.createCaptureSession(configuration)
+        } else {
+            device.createCaptureSession(
+                listOf(surface),
+                callback,
+                handler
+            )
         }
     }
 
