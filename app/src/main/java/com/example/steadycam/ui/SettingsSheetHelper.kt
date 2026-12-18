@@ -101,6 +101,9 @@ object SettingsSheetHelper {
         val rb4k = view.findViewById<RadioButton>(R.id.rb4k)
         val rb1080 = view.findViewById<RadioButton>(R.id.rb1080p)
         val rb720 = view.findViewById<RadioButton>(R.id.rb720p)
+        val camera60Sizes = activeLens?.supported60FpsRecordingSizes
+            ?.takeIf { it.isNotEmpty() }
+            ?: activeLens?.supported60FpsSizes.orEmpty()
 
         val encoderCan4k = when {
             current.useHevc && current.targetFps >= 60 ->
@@ -139,9 +142,6 @@ object SettingsSheetHelper {
         val rgFps = view.findViewById<RadioGroup>(R.id.rgFps)
         val rb30 = view.findViewById<RadioButton>(R.id.rb30fps)
         val rb60 = view.findViewById<RadioButton>(R.id.rb60fps)
-        val camera60Sizes = activeLens?.supported60FpsRecordingSizes
-            ?.takeIf { it.isNotEmpty() }
-            ?: activeLens?.supported60FpsSizes.orEmpty()
         val sixtyFpsSizes = camera60Sizes.filter { size ->
             val longSide = maxOf(size.width, size.height)
             val shortSide = minOf(size.width, size.height)
@@ -189,9 +189,10 @@ object SettingsSheetHelper {
             constrainedSessionHas60 -> "60 FPS (requires a different recording pipeline)"
             else -> "60 FPS (not exposed by Camera2)"
         }
-        // Do not enable a constrained-only mode: this app's current recording
-        // path uses a Preview + OpenGL + MediaCodec session, not CameraX VideoCapture's
-        // HighSpeedVideoSessionConfig. Enabling it here would only label 30 FPS as 60.
+        // Do not enable a constrained-only high-speed mode here. The standard
+        // native CameraX VideoCapture route is enabled only when its own stream
+        // sizes and bound session advertise 60 FPS; this app does not yet bind a
+        // Camera2 ConstrainedHighSpeedSessionConfig.
         rb60.isEnabled = any60Fps
         if (current.targetFps == 60 && any60Fps) rb60.isChecked = true else rb30.isChecked = true
 
