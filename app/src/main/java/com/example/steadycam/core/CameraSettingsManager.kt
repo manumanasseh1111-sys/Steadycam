@@ -49,7 +49,7 @@ data class CameraSettingsState(
     val stabilizationStrength: Float = 0.75f,
     val aiTrackingEnabled: Boolean = true,
     val aiPhotoEnhanceEnabled: Boolean = true,
-    val aiAutoExposureAssist: Boolean = false,
+    val aiAutoExposureAssist: Boolean = true,
     val showGrid: Boolean = true,
     val showHorizonIndicator: Boolean = true,
     val showHistogram: Boolean = false,
@@ -72,6 +72,15 @@ class CameraSettingsManager(context: Context) {
     val state: StateFlow<CameraSettingsState> = _state.asStateFlow()
 
     private fun loadInitial(): CameraSettingsState {
+        // Version 2 enables exposure assistance by default for existing installs.
+        // The user can still switch it off; subsequent launches respect that choice.
+        if (!prefs.getBoolean("photo_exposure_assist_v2_migrated", false)) {
+            prefs.edit()
+                .putBoolean("ai_ae_assist", true)
+                .putBoolean("photo_exposure_assist_v2_migrated", true)
+                .apply()
+        }
+
         val resName = prefs.getString("resolution", VideoResolutionOption.FHD_1080P.name)
         val stabName = prefs.getString("stabilization_mode", StabilizationMode.GYRO_CINEMATIC.name)
         val profName = prefs.getString("perf_profile", PerformanceProfile.BALANCED.name)
@@ -93,7 +102,7 @@ class CameraSettingsManager(context: Context) {
             stabilizationStrength = prefs.getFloat("stabilization_strength", 0.75f),
             aiTrackingEnabled = prefs.getBoolean("ai_tracking", true),
             aiPhotoEnhanceEnabled = prefs.getBoolean("ai_enhance", true),
-            aiAutoExposureAssist = prefs.getBoolean("ai_ae_assist", false),
+            aiAutoExposureAssist = prefs.getBoolean("ai_ae_assist", true),
             showGrid = prefs.getBoolean("show_grid", true),
             showHorizonIndicator = prefs.getBoolean("show_horizon", true),
             showHistogram = prefs.getBoolean("show_histogram", false),
