@@ -16,6 +16,7 @@ import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -209,6 +210,12 @@ class CameraEngine(
 
         val previewResSelector =
             ResolutionSelector.Builder()
+                // Video should prefer a true 16:9 camera stream. The ResolutionSelector
+                // default is 4:3, which can make a nominal 4K request resolve to a
+                // smaller or differently-shaped stream on some devices.
+                .setAspectRatioStrategy(
+                    AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                )
                 .setResolutionStrategy(
                     ResolutionStrategy(
                         requestedVideoSize,
@@ -279,9 +286,14 @@ class CameraEngine(
         val fullResolutionPhoto =
             settings.captureMode == CaptureMode.PHOTO &&
                 settings.photoResolution == com.example.steadycam.core.PhotoResolutionOption.MP_48
+        val highResolutionVideo =
+            settings.captureMode == CaptureMode.VIDEO &&
+                requestedVideoSize.width.toLong() * requestedVideoSize.height >= 3840L * 2160L
         val needsAnalysis =
             settings.aiTrackingEnabled || settings.aiAutoExposureAssist || settings.showHistogram
-        val imageAnalysis = if (needsAnalysis && !highFrameRateVideo && !fullResolutionPhoto) {
+        val imageAnalysis = if (
+            needsAnalysis && !highFrameRateVideo && !highResolutionVideo && !fullResolutionPhoto
+        ) {
             val analysisRes = Size(640, 480)
             val analysisSelector =
                 ResolutionSelector.Builder()
@@ -506,6 +518,8 @@ class CameraEngine(
             settings.resolution.width,
             settings.resolution.height
         )
+        val targetLong = maxOf(target.width, target.height)
+        val targetShort = minOf(target.width, target.height)
 
         val allSupported = lens?.supportedVideoSizes.orEmpty()
         val sixtyFpsOnly = settings.captureMode == CaptureMode.VIDEO &&
@@ -520,26 +534,24 @@ class CameraEngine(
         if (supported.isEmpty()) return target
 
         supported.firstOrNull {
-            it.width == target.width && it.height == target.height
+            maxOf(it.width, it.height) == targetLong &&
+                minOf(it.width, it.height) == targetShort
         }?.let {
             return it
         }
 
-        return supported
-            .filter {
-                it.width <= target.width &&
-                        it.height <= target.height
-            }
-            .maxByOrNull {
-                it.width * it.height
-            }
-            ?: supported.minByOrNull {
-                kotlin.math.abs(
-                    it.width * it.height -
-                            target.width * target.height
-                )
-            }
-            ?: Size(1920, 1080)
+        val notLargerThanTarget = supported.filter {
+            maxOf(it.width, it.height) <= targetLong &&
+                minOf(it.width, it.height) <= targetShort
+        }
+        return notLargerThanTarget.maxByOrNull {
+            it.width.toLong() * it.height
+        } ?: supported.minByOrNull {
+            kotlin.math.abs(
+                it.width.toLong() * it.height -
+                    target.width.toLong() * target.height
+            )
+        } ?: Size(1920, 1080)
     }
 
     fun resolvePhotoCaptureSize(
