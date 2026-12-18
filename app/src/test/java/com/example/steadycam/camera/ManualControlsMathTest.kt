@@ -15,6 +15,25 @@ class ManualControlsMathTest {
     }
 
     @Test
+    fun physicalLensMetadataTakesPriorityOverAParsedDisplayLabel() {
+        assertEquals(
+            0.58f,
+            CameraZoomPresets.opticalFactorForLens(0.58f, "Rear (2)"),
+            0f
+        )
+        assertEquals(
+            0.6f,
+            CameraZoomPresets.opticalFactorForLens(null, "0.6x Ultra-Wide (2)"),
+            0f
+        )
+        assertEquals(
+            1f,
+            CameraZoomPresets.opticalFactorForLens(Float.NaN, "Rear (3)"),
+            0f
+        )
+    }
+
+    @Test
     fun zoomPresetSelectionUsesExpectedSteps() {
         assertEquals(0, CameraZoomPresets.nearestIndex(0.6f))
         assertEquals(1, CameraZoomPresets.nearestIndex(1.0f))
