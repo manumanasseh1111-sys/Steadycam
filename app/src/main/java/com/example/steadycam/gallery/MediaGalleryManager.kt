@@ -5,21 +5,119 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import androidx.camera.core.ImageCapture
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+
+/**
+ * Output target prepared for a CameraX still capture. On Android 10+ MediaStore
+ * creates the row during capture; on older Android versions the target is a file.
+ */
+data class PreparedPhotoOutput(
+    val options: ImageCapture.OutputFileOptions,
+    val fallbackUri: Uri? = null
+)
 
 /**
  * Scoped-storage compliant MediaStore manager for SteadyCam Pro photos,
  * processed LUT/AI photo versions, and recorded MP4 videos.
  */
 class MediaGalleryManager(private val context: Context) {
+
+    /**
+     * Creates a MediaStore-backed destination for a JPEG or DNG produced by
+     * CameraX's RAW+JPEG capture API.
+     */
+    fun prepareCameraXPhotoOutput(
+        displayName: String,
+        mimeType: String,
+        relativeFolder: String
+    ): PreparedPhotoOutput {
+        val resolver = context.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativeFolder)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val options = ImageCapture.OutputFileOptions.Builder(
+                resolver,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            ).build()
+            return PreparedPhotoOutput(options)
+        }
+
+        val pictures = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_PICTURES
+        )
+        val directory = File(pictures, relativeFolder.removePrefix("Pictures/"))
+            .apply { mkdirs() }
+        val file = File(directory, displayName)
+        return PreparedPhotoOutput(
+            options = ImageCapture.OutputFileOptions.Builder(file).build(),
+            fallbackUri = Uri.fromFile(file)
+        )
+    }
+
+    /** Makes a just-written CameraX MediaStore output visible to gallery apps. */
+    fun publishCameraXPhoto(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            context.contentResolver.update(uri, values, null, null)
+        } else {
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(uri.path ?: return),
+                null,
+                null
+            )
+        }
+    }
+
+    fun deleteCameraXPhoto(uri: Uri?) {
+        if (uri == null) return
+        runCatching { context.contentResolver.delete(uri, null, null) }
+    }
+
+    /** Reads the saved JPEG's real pixel dimensions without decoding its pixels. */
+    fun getPhotoDimensions(uri: Uri): Pair<Int, Int>? {
+        val projection = arrayOf(
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT
+        )
+        val fromStore = runCatching {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val width = cursor.getInt(0)
+                    val height = cursor.getInt(1)
+                    if (width > 0 && height > 0) width to height else null
+                } else null
+            }
+        }.getOrNull()
+        if (fromStore != null) return fromStore
+
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(input, null, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    bounds.outWidth to bounds.outHeight
+                } else null
+            }
+        }.getOrNull()
+    }
 
     fun savePhotoBitmap(
         bitmap: Bitmap,
