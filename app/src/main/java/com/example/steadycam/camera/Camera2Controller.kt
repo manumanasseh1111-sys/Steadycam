@@ -377,12 +377,21 @@ class Camera2Controller(
 
         if (supported.isEmpty()) return null
 
-        // For 60 FPS, only request a fixed 60-60 AE range. A 30-60 range
-        // lets auto exposure drop to 30 FPS in dim scenes, despite a 60 FPS UI label.
+        // Prefer a fixed 60-60 AE range. If the HAL only exposes a variable
+        // range such as 30-60, request it as a best-effort 60 FPS mode. The UI
+        // labels this as adaptive because AE may lower the cadence in low light.
         if (targetFps >= 60) {
-            return supported.firstOrNull {
-                it.lower == 60 && it.upper == 60
+            val compatible60 = supported.filter {
+                it.lower <= 60 && it.upper >= 60
             }
+            compatible60.firstOrNull {
+                it.lower == 60 && it.upper == 60
+            }?.let { return it }
+
+            return compatible60.maxWithOrNull(
+                compareBy<Range<Int>> { it.lower }
+                    .thenBy { -(it.upper - it.lower) }
+            )
         }
 
         // At 30 FPS, prefer a fixed range; otherwise choose the narrowest
