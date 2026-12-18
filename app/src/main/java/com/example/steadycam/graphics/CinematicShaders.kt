@@ -205,7 +205,7 @@ object CinematicShaders {
                         sampleSource(backgroundUv - blurStep) +
                         sampleSource(backgroundUv + vec2(blurStep.x, -blurStep.y)) +
                         sampleSource(backgroundUv + vec2(-blurStep.x, blurStep.y));
-                    backdrop = (backdrop / 9.0) * 0.78;
+                    backdrop = backdrop / 9.0;
                     orig = mix(backdrop, orig, foregroundWeight);
                 }
 
