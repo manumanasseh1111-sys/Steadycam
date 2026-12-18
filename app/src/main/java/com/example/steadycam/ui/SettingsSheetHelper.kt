@@ -60,7 +60,10 @@ object SettingsSheetHelper {
         val rb12mp = view.findViewById<RadioButton>(R.id.rb12mp)
         val rb48mp = view.findViewById<RadioButton>(R.id.rb48mp)
         val photoSizes = activeLens?.supportedPhotoSizes.orEmpty()
-        val supports12mp = photoSizes.any { it.width.toLong() * it.height >= 9_000_000L }
+        val supports12mp = photoSizes.any {
+            val area = it.width.toLong() * it.height
+            area in 9_000_000L..16_000_000L
+        }
         val largestPhotoSize = photoSizes.maxByOrNull { it.width.toLong() * it.height }
         val supports48mp = (largestPhotoSize?.width?.toLong() ?: 0L) *
             (largestPhotoSize?.height?.toLong() ?: 0L) >= 40_000_000L
@@ -262,6 +265,15 @@ object SettingsSheetHelper {
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
                 appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
+                val has60AeRange = lens.supportedFpsRanges.any {
+                    it.lower <= 60 && it.upper >= 60
+                }
+                val fpsAvailabilityDetail = when {
+                    !has60AeRange -> "Camera2 does not expose an AE range containing 60 FPS"
+                    lens.supported60FpsSizes.isEmpty() -> "No CameraX PRIVATE stream passed 60 FPS frame-duration checks"
+                    else -> "Available on the stream sizes listed below"
+                }
+                appendLine("  60 FPS status: $fpsAvailabilityDetail")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
                 appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
                 appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
