@@ -32,6 +32,7 @@ object SettingsSheetHelper {
         activeLens: CameraLensInfo?,
         report: DeviceCapabilityReport?,
         actualPreviewResolution: Size?,
+        maximumResolutionJpegAvailable: Boolean,
         fullSensorRawJpegAvailable: Boolean,
         onRebindRequested: () -> Unit
     ) {
@@ -68,22 +69,24 @@ object SettingsSheetHelper {
         }
         val largestPhotoSize = photoSizes.maxByOrNull { it.width.toLong() * it.height }
         val standardJpeg48 = (largestPhotoSize?.width?.toLong() ?: 0L) *
-            (largestPhotoSize?.height?.toLong() ?: 0L) >= 40_000_000L
+            (largestPhotoSize?.height?.toLong() ?: 0L) >= 44_000_000L
         val maxPixelMode48 = activeLens?.maximumResolutionPhotoSizes.orEmpty().any {
             it.width.toLong() * it.height >= 40_000_000L
         }
-        val supports48mp = standardJpeg48 || fullSensorRawJpegAvailable
+        val supports48mp = standardJpeg48 || maximumResolutionJpegAvailable
 
         rb12mp.text = if (supports12mp) "12 MP" else "Max available"
         rb12mp.isEnabled = photoSizes.isNotEmpty()
         rb48mp.text = when {
-            fullSensorRawJpegAvailable -> "48 MP (Full sensor RAW+JPEG)"
-            standardJpeg48 -> "48 MP"
-            maxPixelMode48 -> "48 MP (RAW mode unavailable)"
+            maximumResolutionJpegAvailable && fullSensorRawJpegAvailable ->
+                "48 MP (Maximum-resolution RAW+JPEG)"
+            maximumResolutionJpegAvailable -> "48 MP (Maximum-resolution JPEG)"
+            standardJpeg48 -> "48 MP (JPEG)"
+            maxPixelMode48 -> "48 MP (Unavailable: JPEG session unsupported)"
             else -> "48 MP (Unavailable)"
         }
-        // Enable the separate maximum-resolution route only when both Camera2
-        // maximum JPEG dimensions and CameraX RAW+JPEG capture are available.
+        // A full-resolution JPEG is sufficient for the 48 MP photo option.
+        // RAW+JPEG is an optional extra, never a prerequisite for JPEG capture.
         rb48mp.isEnabled = supports48mp
         if (current.photoResolution == PhotoResolutionOption.MP_48 && supports48mp) {
             rb48mp.isChecked = true
@@ -208,6 +211,7 @@ object SettingsSheetHelper {
             report,
             activeLens,
             actualPreviewResolution,
+            maximumResolutionJpegAvailable,
             fullSensorRawJpegAvailable
         )
 
@@ -319,6 +323,7 @@ object SettingsSheetHelper {
         report: DeviceCapabilityReport?,
         lens: CameraLensInfo?,
         actualPreviewResolution: Size?,
+        maximumResolutionJpegAvailable: Boolean,
         fullSensorRawJpegAvailable: Boolean
     ): String {
         if (report == null) return "Detecting device capabilities..."
@@ -333,7 +338,7 @@ object SettingsSheetHelper {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
-                appendLine("  RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
+                appendLine("  Maximum-resolution JPEG=${maximumResolutionJpegAvailable}, RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
                 appendLine("  AF modes=${lens.supportedAfModes}, AE anti-banding=${lens.supportedAntibandingModes}")
                 appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
                 val has60AeRange = lens.supportedFpsRanges.any {
