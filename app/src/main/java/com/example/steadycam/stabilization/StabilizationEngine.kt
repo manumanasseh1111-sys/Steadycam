@@ -304,12 +304,18 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock keeps the source scale at 1.0 so it does not digitally
-        // zoom the scene and throw away sensor detail. The GL shader fills the
-        // uncovered corners with a softly blurred copy of the unwarped frame.
-        // Other EIS modes retain edge-safe crop compensation.
+        // Horizon Lock must keep one coherent camera image across the full
+        // 360-degree roll range. A 1.0 scale exposes uncovered corners, which
+        // the shader fills with the unrotated background frame and makes the
+        // preview look split into stationary and rotating halves. Use the
+        // minimum fixed diagonal-safe crop for all roll angles instead.
+        // Horizon Lock has no translational EIS, so its extra shift allowance is 0.
+        // Other EIS modes retain per-frame edge-safe crop compensation.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            1f
+            computeCropScaleForFullHorizonLock(
+                maxShiftUv = 0f,
+                aspectRatio = aspectRatio
+            )
         } else {
             computeCropScaleForTransform(
                 rotationRad = corrRollRad,
