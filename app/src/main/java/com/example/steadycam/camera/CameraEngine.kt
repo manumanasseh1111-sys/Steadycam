@@ -442,6 +442,8 @@ class CameraEngine(
                         )
                     )
                 } else {
+                    val resolvedZoom = initialLogicalZoomRatio
+                        ?: CameraZoomPresets.opticalFactor(resolvedLens)
                     if (resolvedLens.cameraId != chosenLens.cameraId) {
                         Log.w(
                             TAG,
@@ -450,10 +452,15 @@ class CameraEngine(
                         )
                         _activeCameraId.value = resolvedLens.cameraId
                         manualControlsEngine.onLensSelected(resolvedLens)
-                        val resolvedZoom = initialLogicalZoomRatio
-                            ?: CameraZoomPresets.opticalFactor(resolvedLens)
-                        manualControlsEngine.update { it.copy(zoomRatio = resolvedZoom) }
+                    } else {
+                        // CameraX may enrich the same camera ID with a measured
+                        // intrinsic optical ratio. Keep ManualControlsState in sync
+                        // without resetting exposure, white balance or focus controls.
+                        manualControlsEngine.update {
+                            it.copy(activeLens = resolvedLens)
+                        }
                     }
+                    manualControlsEngine.update { it.copy(zoomRatio = resolvedZoom) }
 
                     bindUseCasesInternal(
                         provider,
