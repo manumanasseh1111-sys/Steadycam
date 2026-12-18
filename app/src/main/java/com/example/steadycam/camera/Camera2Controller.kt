@@ -255,22 +255,19 @@ class Camera2Controller(
 
         if (supported.isEmpty()) return null
 
-        supported.firstOrNull {
+        // Never request a range that excludes the requested frame rate.
+        // Prefer a fixed range, then the narrowest variable range that contains it.
+        val compatible = supported.filter {
+            it.lower <= targetFps && it.upper >= targetFps
+        }
+        compatible.firstOrNull {
             it.lower == targetFps && it.upper == targetFps
         }?.let {
             return it
         }
 
-        supported.filter {
-            it.upper == targetFps
-        }.maxByOrNull {
-            it.lower
-        }?.let {
-            return it
-        }
-
-        return supported.minByOrNull {
-            kotlin.math.abs(it.upper - targetFps)
+        return compatible.minByOrNull {
+            it.upper - it.lower
         }
     }
 
