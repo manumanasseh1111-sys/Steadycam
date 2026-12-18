@@ -1757,14 +1757,30 @@ class MainActivity : AppCompatActivity() {
         for (lens in lenses) {
             val chip = TextView(this).apply {
                 text = lens.label.substringBefore(" (")
-                textSize = 11f
-                setPadding(18, 8, 18, 8)
+                textSize = 10f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                gravity = android.view.Gravity.CENTER
+                minWidth = (42 * resources.displayMetrics.density).roundToInt()
+                setPadding(
+                    (10 * resources.displayMetrics.density).roundToInt(),
+                    (7 * resources.displayMetrics.density).roundToInt(),
+                    (10 * resources.displayMetrics.density).roundToInt(),
+                    (7 * resources.displayMetrics.density).roundToInt()
+                )
+                isSelected = lens.cameraId == activeId
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_camera_chip_selector)
                 setTextColor(
                     ContextCompat.getColor(
                         this@MainActivity,
-                        if (lens.cameraId == activeId) R.color.sc_amber else R.color.sc_text_secondary
+                        if (isSelected) R.color.sc_text_primary else R.color.sc_text_secondary
                     )
                 )
+                layoutParams = LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (34 * resources.displayMetrics.density).roundToInt()
+                ).apply {
+                    marginEnd = (5 * resources.displayMetrics.density).roundToInt()
+                }
                 setOnClickListener {
                     if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) return@setOnClickListener
                     if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
