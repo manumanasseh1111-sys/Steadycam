@@ -13,6 +13,7 @@ import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.SystemClock
+import android.os.Build
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
@@ -38,7 +39,8 @@ data class RecordingUiState(
     val audioEnabled: Boolean = true,
     val resolutionLabel: String = "1080p",
     val fps: Int = 30,
-    val bitrateMbps: Int = 35
+    val bitrateMbps: Int = 35,
+    val encoderName: String = "--"
 )
 
 /**
@@ -123,18 +125,15 @@ class VideoRecordingEngine(
             tempOutputFile = outFile
 
             val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-            val videoFormat = MediaFormat.createVideoFormat(mime, safeW, safeH).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-
-            val vEncoder = MediaCodec.createEncoderByType(mime)
-            vEncoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val configuredEncoder = createHardwareVideoEncoder(
+                mime = mime,
+                width = safeW,
+                height = safeH,
+                fps = fps,
+                requestedBitrateBps = bitrateBps
+            )
+            val vEncoder = configuredEncoder.codec
+            val effectiveBitrateBps = configuredEncoder.bitrateBps
             val surface = vEncoder.createInputSurface()
             vEncoder.start()
 
@@ -163,7 +162,10 @@ class VideoRecordingEngine(
             isPausedFlag.set(false)
             isRecordingFlag.set(true)
             performanceManager.resetRecordingCounters()
-            performanceManager.setVideoStreamInfo("${safeW}x${safeH}@${fps}", bitrateBps)
+            performanceManager.setVideoStreamInfo(
+                "${safeW}x${safeH}@${fps} (${configuredEncoder.codecName})",
+                effectiveBitrateBps
+            )
 
             _state.value = RecordingUiState(
                 status = RecordingStatus.RECORDING,
@@ -171,7 +173,8 @@ class VideoRecordingEngine(
                 audioEnabled = hasAudioTrack,
                 resolutionLabel = if (safeW >= 3840 || safeH >= 3840) "4K" else "${minOf(safeW, safeH)}p",
                 fps = fps,
-                bitrateMbps = bitrateMbps
+                bitrateMbps = (effectiveBitrateBps / 1_000_000f).toInt(),
+                encoderName = configuredEncoder.codecName
             )
 
             onSurfaceReady(surface)
@@ -181,6 +184,131 @@ class VideoRecordingEngine(
             _state.value = RecordingUiState(status = RecordingStatus.IDLE)
             onError(t)
         }
+    }
+
+    private data class ConfiguredVideoEncoder(
+        val codec: MediaCodec,
+        val codecName: String,
+        val bitrateBps: Int
+    )
+
+    private fun isHardwareEncoder(info: MediaCodecInfo): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            info.isHardwareAccelerated
+        } else {
+            val name = info.name.lowercase()
+            !name.startsWith("omx.google.") &&
+                !name.startsWith("c2.android.") &&
+                !name.contains("software")
+        }
+    }
+
+    private fun createHardwareVideoEncoder(
+        mime: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        requestedBitrateBps: Int
+    ): ConfiguredVideoEncoder {
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .asSequence()
+            .filter { info ->
+                info.isEncoder &&
+                    isHardwareEncoder(info) &&
+                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+            .mapNotNull { info ->
+                runCatching {
+                    val caps = info.getCapabilitiesForType(mime)
+                    if (!caps.colorFormats.contains(
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                        )
+                    ) {
+                        null
+                    } else {
+                        info to caps
+                    }
+                }.getOrNull()
+            }
+            .filter { (_, caps) ->
+                runCatching {
+                    caps.videoCapabilities.areSizeAndRateSupported(width, height, fps.toDouble()) ||
+                        caps.videoCapabilities.areSizeAndRateSupported(height, width, fps.toDouble())
+                }.getOrDefault(false)
+            }
+            .sortedBy { (info, _) -> info.name }
+            .toList()
+
+        if (candidates.isEmpty()) {
+            throw IllegalArgumentException(
+                "No hardware $mime encoder advertises ${width}x${height} at $fps FPS. " +
+                    "Try a lower resolution/frame rate or the other codec."
+            )
+        }
+
+        val pixels = width.toLong() * height.toLong()
+        val is4k = pixels >= 3840L * 2160L
+        val is1080p = pixels >= 1920L * 1080L
+        val isHevc = mime == MediaFormat.MIMETYPE_VIDEO_HEVC
+        val recommendedBitrateMbps = when {
+            is4k && fps >= 60 -> if (isHevc) 60 else 85
+            is4k -> if (isHevc) 40 else 55
+            is1080p && fps >= 60 -> if (isHevc) 24 else 35
+            is1080p -> if (isHevc) 16 else 24
+            fps >= 60 -> if (isHevc) 14 else 20
+            else -> if (isHevc) 10 else 14
+        }
+        val desiredBitrateBps = maxOf(
+            requestedBitrateBps,
+            recommendedBitrateMbps * 1_000_000
+        )
+
+        val failures = mutableListOf<String>()
+        for ((info, caps) in candidates) {
+            val bitrateRange = caps.videoCapabilities.bitrateRange
+            val effectiveBitrate = desiredBitrateBps
+                .coerceIn(bitrateRange.lower, bitrateRange.upper)
+            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                if (caps.encoderCapabilities.isBitrateModeSupported(
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    )
+                ) {
+                    setInteger(
+                        MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    )
+                }
+            }
+
+            val codec = runCatching { MediaCodec.createByCodecName(info.name) }
+                .getOrElse {
+                    failures += "${info.name}: ${it.message}"
+                    continue
+                }
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return ConfiguredVideoEncoder(
+                    codec = codec,
+                    codecName = info.name,
+                    bitrateBps = effectiveBitrate
+                )
+            } catch (t: Throwable) {
+                failures += "${info.name}: ${t.message}"
+                runCatching { codec.release() }
+            }
+        }
+
+        throw IllegalStateException(
+            "Hardware encoder candidates were found, but none could configure " +
+                "${width}x${height} at $fps FPS. " + failures.joinToString(" | ")
+        )
     }
 
     private fun setupAndStartAudio() {
