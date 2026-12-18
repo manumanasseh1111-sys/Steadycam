@@ -50,6 +50,38 @@ class Camera2Controller(
             )
         }
 
+        val availableEdgeModes = lens?.supportedEdgeModes.orEmpty()
+        val requestedEdgeMode = if (
+            captureMode == CaptureMode.VIDEO && targetFps < 60
+        ) {
+            CameraMetadata.EDGE_MODE_HIGH_QUALITY
+        } else {
+            CameraMetadata.EDGE_MODE_FAST
+        }
+        val chosenEdgeMode = when {
+            availableEdgeModes.contains(requestedEdgeMode) -> requestedEdgeMode
+            availableEdgeModes.contains(CameraMetadata.EDGE_MODE_FAST) ->
+                CameraMetadata.EDGE_MODE_FAST
+            else -> null
+        }
+        chosenEdgeMode?.let {
+            extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, it)
+        }
+
+        // FAST noise reduction avoids smearing fine detail in the live video
+        // path. Full-quality JPEG stills use their own quality request below.
+        val noiseModes = lens?.supportedNoiseReductionModes.orEmpty()
+        val chosenNoiseMode = when {
+            noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST) ->
+                CameraMetadata.NOISE_REDUCTION_MODE_FAST
+            noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_OFF) ->
+                CameraMetadata.NOISE_REDUCTION_MODE_OFF
+            else -> null
+        }
+        chosenNoiseMode?.let {
+            extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it)
+        }
+
         // Tell the HAL this repeating stream is feeding a video recording.
         // Vendor camera pipelines can use a different ISP/timing path for video.
         if (captureMode == CaptureMode.VIDEO) {
@@ -124,6 +156,49 @@ class Camera2Controller(
                     )
                 }
             }
+        )
+    }
+
+    /**
+     * Requests the camera's strongest advertised still-photo processing while
+     * keeping the video/preview stream configured for stable frame delivery.
+     */
+    @Suppress("DEPRECATION")
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun configureImageCaptureQuality(
+        builder: androidx.camera.core.ImageCapture.Builder,
+        lens: CameraLensInfo?
+    ) {
+        val extender = Camera2Interop.Extender(builder)
+        val edgeModes = lens?.supportedEdgeModes.orEmpty()
+        val noiseModes = lens?.supportedNoiseReductionModes.orEmpty()
+
+        val edgeMode = when {
+            edgeModes.contains(CameraMetadata.EDGE_MODE_HIGH_QUALITY) ->
+                CameraMetadata.EDGE_MODE_HIGH_QUALITY
+            edgeModes.contains(CameraMetadata.EDGE_MODE_FAST) ->
+                CameraMetadata.EDGE_MODE_FAST
+            else -> null
+        }
+        edgeMode?.let {
+            extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, it)
+        }
+
+        // Do not force HIGH_QUALITY noise reduction: some phone ISPs achieve
+        // that by smoothing fine detail. Prefer FAST when it is available.
+        val noiseMode = when {
+            noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST) ->
+                CameraMetadata.NOISE_REDUCTION_MODE_FAST
+            noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_OFF) ->
+                CameraMetadata.NOISE_REDUCTION_MODE_OFF
+            else -> null
+        }
+        noiseMode?.let {
+            extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it)
+        }
+        extender.setCaptureRequestOption(
+            CaptureRequest.CONTROL_CAPTURE_INTENT,
+            CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
         )
     }
 
