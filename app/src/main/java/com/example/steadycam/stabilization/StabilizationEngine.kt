@@ -345,15 +345,23 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock uses the widest available rear optical source. Crop that
-        // expanded field just enough to keep the rotated output inside the captured
-        // frame at every roll angle, instead of mirroring or masking the corners.
-        val scale = computeCropScaleForTransform(
-            rotationRad = corrRollRad,
-            shiftX = tx,
-            shiftY = ty,
-            aspectRatio = aspectRatio
-        )
+        // Horizon Lock must not zoom-breathe as the phone rotates. Reserve one
+        // fixed diagonal crop that covers every possible roll angle, using the
+        // widest physical source selected by CameraEngine. Other modes retain their
+        // angle-specific crop so they do not pay this full-rotation cost.
+        val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+            computeCropScaleForFullHorizonLock(
+                maxShiftUv = 0f,
+                aspectRatio = aspectRatio
+            )
+        } else {
+            computeCropScaleForTransform(
+                rotationRad = corrRollRad,
+                shiftX = tx,
+                shiftY = ty,
+                aspectRatio = aspectRatio
+            )
+        }
         currentCropPercent = (((scale - 1f) / scale) * 100f).toInt().coerceIn(0, 65)
 
         val invScale = 1f / scale
@@ -468,6 +476,34 @@ class StabilizationEngine(
             val magnitude = abs(value)
             if (magnitude <= threshold) return 0f
             return kotlin.math.sign(value) * (magnitude - threshold)
+        }
+
+        fun computeCropScaleForFullHorizonLock(
+            maxShiftUv: Float,
+            aspectRatio: Float
+        ): Float {
+            val aspect = aspectRatio.coerceIn(0.25f, 4f)
+            val aspectScaleX = if (aspect >= 1f) aspect else 1f
+            val aspectScaleY = if (aspect >= 1f) 1f else 1f / aspect
+            val shift = abs(maxShiftUv)
+
+            val availableX = (1f - 2f * shift / aspectScaleX).coerceAtLeast(0.05f)
+            val availableY = (1f - 2f * shift / aspectScaleY).coerceAtLeast(0.05f)
+
+            // These are the maxima of the rotated rectangle's horizontal and
+            // vertical extents over 0..360 degrees. One constant scale therefore
+            // prevents zoom changes and keeps the complete output frame in-bounds.
+            val worstRotationX = sqrt(
+                1f + (aspectScaleY / aspectScaleX) * (aspectScaleY / aspectScaleX)
+            )
+            val worstRotationY = sqrt(
+                1f + (aspectScaleX / aspectScaleY) * (aspectScaleX / aspectScaleY)
+            )
+
+            return max(
+                1f,
+                max(worstRotationX / availableX, worstRotationY / availableY)
+            ).coerceAtMost(2.5f)
         }
 
         fun smoothHorizonLevelRoll(
