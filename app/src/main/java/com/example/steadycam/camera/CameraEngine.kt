@@ -332,7 +332,8 @@ class CameraEngine(
             camera2Controller.configureImageCaptureQuality(
                 builder = captureBuilder,
                 lens = lens,
-                maximumResolutionMode = useMaximumResolutionJpeg
+                maximumResolutionMode = useMaximumResolutionJpeg,
+                exposureState = manualControlsEngine.state.value
             )
 
             if (useMaximumResolutionJpeg) {
