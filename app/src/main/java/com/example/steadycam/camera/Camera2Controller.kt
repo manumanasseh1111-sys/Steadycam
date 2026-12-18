@@ -51,6 +51,39 @@ class Camera2Controller(
             )
         }
 
+        // India uses 50 Hz mains power. Prefer the camera's native 50 Hz
+        // anti-banding mode to reduce indoor fluorescent/LED flicker and exposure
+        // pulsing. Fall back to AUTO when the HAL does not advertise 50 Hz.
+        val antibandingModes = lens?.supportedAntibandingModes.orEmpty()
+        val antibandingMode = when {
+            antibandingModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ) ->
+                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ
+            antibandingModes.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO) ->
+                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO
+            else -> null
+        }
+        antibandingMode?.let {
+            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, it)
+        }
+
+        // Keep autofocus in the appropriate continuous mode for moving video
+        // subjects or still-photo composition, using only modes exposed by HAL.
+        val afModes = lens?.supportedAfModes.orEmpty()
+        val preferredAfMode = if (captureMode == CaptureMode.VIDEO) {
+            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        } else {
+            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        }
+        val chosenAfMode = when {
+            afModes.contains(preferredAfMode) -> preferredAfMode
+            afModes.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) ->
+                CameraMetadata.CONTROL_AF_MODE_AUTO
+            else -> null
+        }
+        chosenAfMode?.let {
+            extender.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it)
+        }
+
         val availableEdgeModes = lens?.supportedEdgeModes.orEmpty()
         val requestedEdgeMode = if (
             captureMode == CaptureMode.VIDEO && targetFps < 60
