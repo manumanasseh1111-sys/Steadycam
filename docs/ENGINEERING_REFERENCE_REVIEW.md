@@ -91,3 +91,37 @@ https://opencamera.sourceforge.io/
 4. Add a RAW/DNG and multi-frame capture path before attempting HDR+ style burst fusion.
 5. Add optional offline restoration models one at a time. Preserve originals, profile memory use, and verify model-weight licences.
 6. Tune image quality against original-camera reference photos and chart-based tests. Do not equate sharpening strength with true resolved detail.
+
+
+## Image-quality benchmark: iPhone 17 Pro Max
+
+The quality target is the *visual character* of Apple's iPhone 17 Pro Max output: detailed but natural texture, restrained noise, smooth highlight roll-off, visible shadow detail, stable video, and consistent exposure/white balance.
+
+Official Apple specification and processing notes:
+- https://support.apple.com/en-in/125091
+- https://www.apple.com/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max/
+
+Apple identifies Photonic Engine, Deep Fusion, Smart HDR 5, and sensor-shift stabilisation alongside its multi-camera 48MP system. SteadyCam must not claim parity: those results rely on Apple's sensor, optical modules, firmware ISP and proprietary multi-frame processing.
+
+SteadyCam implementation rules:
+1. Preserve untouched camera JPEG/DNG originals. Processed files are separate derivatives.
+2. Prefer real camera resolution and clean optical focus over upscaling or aggressive sharpening.
+3. Use low-strength contrast-adaptive sharpening; protect highlights, dark edges, hair, fabric and foliage from halos.
+4. Keep spatial denoising restrained. Never blur fine texture merely to make shadows look clean.
+5. Use luminance-preserving tone shaping and neutral white balance. Avoid global saturation boosts and beauty smoothing.
+6. For indoor India footage, request supported 50 Hz anti-banding and continuous video AF.
+7. Measure actual sensor frame duration and encoded output dimensions/FPS. A requested 4K60 setting is not proof of 4K60 output.
+8. Treat multi-frame HDR/night processing as a separate still-capture project requiring burst/RAW capture, frame alignment, motion rejection and merge.
+9. Test against the stock OnePlus camera using the same scene, lighting, lens, focus, and exposure. Compare original files at 100% crop and actual metadata, not only thumbnails.
+
+### OnePlus 9R third-party camera constraints
+
+The 9R has a 48MP Sony IMX586 main camera, OIS and stock-camera 4K60 recording. These product capabilities are documented by OnePlus:
+- https://www.oneplus.in/support/spec/oneplus-9r
+- https://www.oneplus.in/9r
+
+Third-party Camera2 access is not guaranteed to expose every stock-camera mode. The reviewed OnePlus 9R camera-port documentation reports that many third-party apps receive binned 12MP JPEGs and that full-resolution RAW access can be restricted by firmware:
+- https://www.celsoazevedo.com/files/android/p/google-camera-oneplus-9/
+- https://github.com/Magisk-Modules-Alt-Repo/oneplus-8series-9r-camera-unlocker
+
+Therefore SteadyCam must report the actual JPEG/RAW dimensions and frame duration. It must not label a 12MP capture as 48MP, upscale a 1080p stream and label it 4K, or claim 60 FPS based on an encoder capability alone.
