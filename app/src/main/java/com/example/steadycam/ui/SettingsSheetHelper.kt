@@ -71,7 +71,16 @@ object SettingsSheetHelper {
 
         rb12mp.text = if (supports12mp) "12 MP" else "Max available"
         rb12mp.isEnabled = photoSizes.isNotEmpty()
-        rb48mp.text = if (supports48mp) "48 MP" else "48 MP (Unavailable)"
+        val maxPixelMode48 = activeLens?.maximumResolutionPhotoSizes.orEmpty().any {
+            it.width.toLong() * it.height >= 40_000_000L
+        }
+        rb48mp.text = when {
+            supports48mp -> "48 MP"
+            maxPixelMode48 -> "48 MP (Camera2 path)"
+            else -> "48 MP (Unavailable)"
+        }
+        // CameraX's ResolutionSelector cannot select the separate maximum-resolution
+        // sensor pixel mode. Keep that path visibly distinct instead of pretending it works.
         rb48mp.isEnabled = supports48mp
         if (current.photoResolution == PhotoResolutionOption.MP_48 && supports48mp) {
             rb48mp.isChecked = true
@@ -309,6 +318,10 @@ object SettingsSheetHelper {
                 appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
                 appendLine("  Constrained high-speed modes=${lens.constrainedHighSpeedVideoModes.joinToString()}")
                 appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
+                    val mp = size.width.toLong() * size.height / 1_000_000.0
+                    String.format(java.util.Locale.US, "%.1fMP(%dx%d)", mp, size.width, size.height)
+                }}")
+                appendLine("  Maximum-resolution JPEG sizes=${lens.maximumResolutionPhotoSizes.joinToString { size ->
                     val mp = size.width.toLong() * size.height / 1_000_000.0
                     String.format(java.util.Locale.US, "%.1fMP(%dx%d)", mp, size.width, size.height)
                 }}")
