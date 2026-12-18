@@ -83,8 +83,6 @@ object SettingsSheetHelper {
         rb12mp.text = if (supports12mp) "12 MP" else "Max available"
         rb12mp.isEnabled = photoSizes.isNotEmpty()
         rb48mp.text = when {
-            maximumResolutionJpegAvailable && fullSensorRawJpegAvailable ->
-                "48 MP (Maximum-resolution RAW+JPEG)"
             maximumResolutionJpegAvailable -> "48 MP (Maximum-resolution JPEG)"
             standardJpeg48 -> "48 MP (JPEG)"
             maxPixelMode48 -> "48 MP (Unavailable: JPEG session unsupported)"
@@ -115,7 +113,10 @@ object SettingsSheetHelper {
                 report?.encoder?.avcSupports4k30 == true
         }
         val cameraCan4kAtSelectedFps = if (current.targetFps >= 60) {
-            activeLens?.supports4k60Fps == true
+            camera60Sizes.any {
+                maxOf(it.width, it.height) >= 3840 &&
+                    minOf(it.width, it.height) >= 2160
+            }
         } else {
             activeLens?.supports4k == true
         }
@@ -138,7 +139,10 @@ object SettingsSheetHelper {
         val rgFps = view.findViewById<RadioGroup>(R.id.rgFps)
         val rb30 = view.findViewById<RadioButton>(R.id.rb30fps)
         val rb60 = view.findViewById<RadioButton>(R.id.rb60fps)
-        val sixtyFpsSizes = activeLens?.supported60FpsSizes.orEmpty().filter { size ->
+        val camera60Sizes = activeLens?.supported60FpsRecordingSizes
+            ?.takeIf { it.isNotEmpty() }
+            ?: activeLens?.supported60FpsSizes.orEmpty()
+        val sixtyFpsSizes = camera60Sizes.filter { size ->
             val longSide = maxOf(size.width, size.height)
             val shortSide = minOf(size.width, size.height)
             val is4k = longSide >= 3840 && shortSide >= 2160
@@ -383,12 +387,15 @@ object SettingsSheetHelper {
                 val fpsAvailabilityDetail = when {
                     !has60AeRange -> "Camera2 does not expose an AE range that includes 60 FPS"
                     !hasFixed60AeRange -> "Adaptive 60 FPS range exposed; AE may lower FPS in dim scenes"
-                    lens.supported60FpsSizes.isEmpty() -> "No CameraX PRIVATE stream passed 60 FPS frame-duration checks"
-                    else -> "Fixed 60 FPS available on stream sizes listed below"
+                    lens.supported60FpsRecordingSizes.isNotEmpty() ->
+                        "Recorder-compatible 60 FPS streams exposed; CameraX Recorder session is checked at bind time"
+                    lens.supported60FpsSizes.isEmpty() -> "No 60 FPS preview or recorder stream passed frame-duration checks"
+                    else -> "60 FPS preview stream sizes listed below"
                 }
                 appendLine("  60 FPS status: $fpsAvailabilityDetail")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
-                appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
+                appendLine("  60 FPS preview stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
+                appendLine("  60 FPS recorder stream sizes=${lens.supported60FpsRecordingSizes.joinToString { "${it.width}x${it.height}" }}")
                 appendLine("  Constrained high-speed modes=${lens.constrainedHighSpeedVideoModes.joinToString()}")
                 appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
                     val mp = size.width.toLong() * size.height / 1_000_000.0

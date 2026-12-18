@@ -37,7 +37,8 @@ class Camera2Controller(
         // camera session FPS is negotiated once by CameraEngine.SessionConfig.
         targetFps: Int,
         stabilizationMode: StabilizationMode,
-        captureMode: CaptureMode
+        captureMode: CaptureMode,
+        nativeDirectVideoCapture: Boolean = false
     ) {
         val extender = Camera2Interop.Extender(builder)
 
@@ -131,7 +132,10 @@ class Camera2Controller(
 
         if (lens?.supportsDeviceEis == true) {
             val eisMode =
-                if (stabilizationMode == StabilizationMode.HARDWARE_ONLY) {
+                if (
+                    stabilizationMode == StabilizationMode.HARDWARE_ONLY ||
+                    (nativeDirectVideoCapture && stabilizationMode != StabilizationMode.OFF)
+                ) {
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                 } else {
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF

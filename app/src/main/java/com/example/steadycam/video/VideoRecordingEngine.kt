@@ -2,6 +2,7 @@ package com.example.steadycam.video
 
 import android.Manifest
 import android.content.Context
+import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -14,11 +15,17 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
+import android.provider.MediaStore
 import android.os.SystemClock
 import android.os.Build
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Recording
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import com.example.steadycam.core.PerformanceManager
 import com.example.steadycam.core.RecordedVideoMetrics
 import com.example.steadycam.gallery.MediaGalleryManager
@@ -94,6 +101,16 @@ class VideoRecordingEngine(
     private var accumulatedDurationMs: Long = 0L
 
     private var audioThread: Thread? = null
+
+    // Direct CameraX recording is used for native high-frame-rate capture.
+    @Volatile
+    private var cameraXRecording: Recording? = null
+
+    @Volatile
+    private var cameraXStopCallback: ((Result<Uri?>) -> Unit)? = null
+
+    @Volatile
+    private var cameraXErrorCallback: ((Throwable) -> Unit)? = null
 
     @Volatile
     var lastOutputVerification: RecordedVideoMetrics? = null
@@ -195,6 +212,176 @@ class VideoRecordingEngine(
             cleanupResources()
             _state.value = RecordingUiState(status = RecordingStatus.IDLE)
             onError(t)
+        }
+    }
+
+    /**
+     * Records directly from the camera's CameraX VideoCapture use case. This
+     * bypasses the GL preview encoder so true 60fps frames are not limited by
+     * the extra preview readback/render stage.
+     */
+    fun startCameraXRecording(
+        videoCapture: VideoCapture<Recorder>,
+        requestedFps: Int,
+        requestedResolution: String,
+        bitrateMbps: Int,
+        wantAudio: Boolean,
+        onError: (Throwable) -> Unit
+    ) {
+        if (isRecordingFlag.get()) return
+        lastOutputVerification = null
+        activeRequestedFps = requestedFps
+        cameraXErrorCallback = onError
+
+        try {
+            val hasMicPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val audioEnabled = wantAudio && hasMicPermission
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "SC_VID_${System.currentTimeMillis()}.mp4")
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SteadyCamPro")
+                }
+            }
+            val outputOptions = MediaStoreOutputOptions.Builder(
+                context.contentResolver,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            ).setContentValues(values).build()
+
+            var pendingRecording = videoCapture.output.prepareRecording(context, outputOptions)
+            if (audioEnabled) {
+                pendingRecording = pendingRecording.withAudioEnabled()
+            }
+
+            isPausedFlag.set(false)
+            isRecordingFlag.set(true)
+            performanceManager.resetRecordingCounters()
+            _state.value = RecordingUiState(
+                status = RecordingStatus.RECORDING,
+                durationMs = 0L,
+                audioEnabled = audioEnabled,
+                resolutionLabel = requestedResolution,
+                fps = requestedFps,
+                bitrateMbps = bitrateMbps,
+                encoderName = "CameraX native recorder"
+            )
+            performanceManager.setVideoStreamInfo(
+                "CameraX ${requestedResolution}@${requestedFps}",
+                bitrateMbps * 1_000_000
+            )
+
+            cameraXRecording = pendingRecording.start(
+                ContextCompat.getMainExecutor(context)
+            ) { event ->
+                when (event) {
+                    is VideoRecordEvent.Status -> {
+                        val durationMs = event.recordingStats.recordedDurationNanos / 1_000_000L
+                        _state.value = _state.value.copy(
+                            durationMs = durationMs,
+                            status = if (isPausedFlag.get()) RecordingStatus.PAUSED
+                            else RecordingStatus.RECORDING
+                        )
+                    }
+
+                    is VideoRecordEvent.Finalize -> {
+                        val outputUri = event.outputResults.outputUri
+                        val result = if (
+                            event.error == VideoRecordEvent.Finalize.ERROR_NONE &&
+                            outputUri != Uri.EMPTY
+                        ) {
+                            lastOutputVerification = inspectVideoOutput(outputUri, activeRequestedFps)
+                            lastOutputVerification?.let { report ->
+                                Log.i(
+                                    TAG,
+                                    "CameraX video verified: ${report.width}x${report.height}, " +
+                                        "frames=${report.frameCount}, averageFps=${report.averageFrameRate}"
+                                )
+                            } ?: Log.w(TAG, "CameraX video metadata could not be verified")
+                            Result.success(outputUri)
+                        } else {
+                            val detail = event.cause?.localizedMessage
+                                ?: "CameraX recorder error ${event.error}"
+                            Result.failure(IllegalStateException(detail, event.cause))
+                        }
+
+                        cameraXRecording = null
+                        isRecordingFlag.set(false)
+                        isPausedFlag.set(false)
+                        _state.value = RecordingUiState(status = RecordingStatus.IDLE)
+                        val stopCallback = cameraXStopCallback
+                        cameraXStopCallback = null
+                        if (stopCallback != null) {
+                            stopCallback.invoke(result)
+                        } else {
+                            result.exceptionOrNull()?.let { cameraXErrorCallback?.invoke(it) }
+                        }
+                        cameraXErrorCallback = null
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to start CameraX direct recording", t)
+            cameraXRecording = null
+            cameraXStopCallback = null
+            cameraXErrorCallback = null
+            isRecordingFlag.set(false)
+            isPausedFlag.set(false)
+            _state.value = RecordingUiState(status = RecordingStatus.IDLE)
+            onError(t)
+        }
+    }
+
+    private fun inspectVideoOutput(
+        uri: Uri,
+        requestedFps: Int
+    ): RecordedVideoMetrics? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index)
+                    .getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("video/") == true
+            } ?: return null
+
+            val format = extractor.getTrackFormat(videoTrack)
+            val width = format.getInteger(MediaFormat.KEY_WIDTH)
+            val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+            extractor.selectTrack(videoTrack)
+
+            var frameCount = 0L
+            var firstPtsUs = -1L
+            var lastPtsUs = -1L
+            while (true) {
+                val ptsUs = extractor.sampleTime
+                if (ptsUs < 0L) break
+                if (firstPtsUs < 0L) firstPtsUs = ptsUs
+                lastPtsUs = ptsUs
+                frameCount += 1L
+                if (!extractor.advance()) break
+            }
+
+            if (frameCount < 2L || firstPtsUs < 0L || lastPtsUs <= firstPtsUs) {
+                null
+            } else {
+                RecordedVideoMetrics(
+                    width = width,
+                    height = height,
+                    frameCount = frameCount,
+                    firstPresentationTimeUs = firstPtsUs,
+                    lastPresentationTimeUs = lastPtsUs,
+                    requestedFps = requestedFps
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to verify finalized CameraX MP4 metadata", t)
+            null
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 
@@ -469,7 +656,7 @@ class VideoRecordingEngine(
     }
 
     fun shouldEncodeFrame(): Boolean {
-        return isRecordingFlag.get() && !isPausedFlag.get()
+        return cameraXRecording == null && isRecordingFlag.get() && !isPausedFlag.get()
     }
 
     fun mapFramePresentationTimeNs(rawFrameTsNs: Long): Long {
@@ -493,6 +680,12 @@ class VideoRecordingEngine(
 
     fun pauseRecording() {
         if (!isRecordingFlag.get() || isPausedFlag.get()) return
+        cameraXRecording?.let { recording ->
+            recording.pause()
+            isPausedFlag.set(true)
+            _state.value = _state.value.copy(status = RecordingStatus.PAUSED)
+            return
+        }
         isPausedFlag.set(true)
         pausedGapStartNs = SystemClock.elapsedRealtimeNanos()
         accumulatedDurationMs += (SystemClock.elapsedRealtime() - activeSegmentStartWallMs).coerceAtLeast(0L)
@@ -504,12 +697,19 @@ class VideoRecordingEngine(
 
     fun resumeRecording() {
         if (!isRecordingFlag.get() || !isPausedFlag.get()) return
+        cameraXRecording?.let { recording ->
+            recording.resume()
+            isPausedFlag.set(false)
+            _state.value = _state.value.copy(status = RecordingStatus.RECORDING)
+            return
+        }
         activeSegmentStartWallMs = SystemClock.elapsedRealtime()
         isPausedFlag.set(false)
         _state.value = _state.value.copy(status = RecordingStatus.RECORDING)
     }
 
     fun updateDurationTick() {
+        if (cameraXRecording != null) return
         if (!isRecordingFlag.get() || isPausedFlag.get()) return
         val total = accumulatedDurationMs + (SystemClock.elapsedRealtime() - activeSegmentStartWallMs)
         _state.value = _state.value.copy(durationMs = total)
@@ -519,6 +719,17 @@ class VideoRecordingEngine(
         detachSurfaceCallback: () -> Unit,
         onSaved: (Result<Uri?>) -> Unit
     ) {
+        val directRecording = cameraXRecording
+        if (directRecording != null) {
+            if (!isRecordingFlag.compareAndSet(true, false)) return
+            isPausedFlag.set(false)
+            _state.value = _state.value.copy(status = RecordingStatus.FINALIZING)
+            cameraXStopCallback = onSaved
+            detachSurfaceCallback()
+            directRecording.stop()
+            return
+        }
+
         if (!isRecordingFlag.compareAndSet(true, false)) return
         isPausedFlag.set(false)
         _state.value = _state.value.copy(status = RecordingStatus.FINALIZING)

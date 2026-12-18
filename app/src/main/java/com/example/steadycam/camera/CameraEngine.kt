@@ -19,6 +19,10 @@ import androidx.camera.core.Preview
 import androidx.camera.core.SessionConfig
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -91,6 +95,18 @@ class CameraEngine(
 
     var imageCapture: ImageCapture? = null
         private set
+
+    /** Non-null only when a direct 60fps CameraX Recorder session was successfully bound. */
+    var videoCapture: VideoCapture<Recorder>? = null
+        private set
+
+    @Volatile
+    private var directVideoCapture60Ready = false
+
+    fun isDirectVideoCapture60Ready(): Boolean = directVideoCapture60Ready
+
+    fun getVideoCapture(): VideoCapture<Recorder>? =
+        videoCapture.takeIf { directVideoCapture60Ready }
 
     private var surfaceProvider: Preview.SurfaceProvider? = null
     private var analyzer: ImageAnalysis.Analyzer? = null
@@ -576,6 +592,23 @@ class CameraEngine(
         val requestedVideoSize =
             resolvePreviewOrRecordingSize(lens, settings)
 
+        val targetLongSide = maxOf(requestedVideoSize.width, requestedVideoSize.height)
+        val targetShortSide = minOf(requestedVideoSize.width, requestedVideoSize.height)
+        val has60RecorderStreamForSelection = lens.supported60FpsRecordingSizes.any {
+            maxOf(it.width, it.height) >= targetLongSide &&
+                minOf(it.width, it.height) >= targetShortSide
+        }
+        val direct60RecorderCandidate =
+            settings.captureMode == CaptureMode.VIDEO &&
+                settings.targetFps >= 60 &&
+                has60RecorderStreamForSelection
+
+        // The direct UHD60 recorder uses a lighter preview stream. The saved
+        // recording remains UHD because VideoCapture owns the recorder surface.
+        val previewTargetSize = if (
+            direct60RecorderCandidate && targetLongSide >= 3840
+        ) Size(1920, 1080) else requestedVideoSize
+
         val previewResSelector =
             ResolutionSelector.Builder()
                 // Video should prefer a true 16:9 camera stream. The ResolutionSelector
@@ -586,7 +619,7 @@ class CameraEngine(
                 )
                 .setResolutionStrategy(
                     ResolutionStrategy(
-                        requestedVideoSize,
+                        previewTargetSize,
                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                     )
                 )
@@ -614,6 +647,32 @@ class CameraEngine(
         }
         preview = newPreview
 
+        val newVideoCapture = if (direct60RecorderCandidate) {
+            val quality = when (settings.resolution) {
+                com.example.steadycam.core.VideoResolutionOption.UHD_4K -> Quality.UHD
+                com.example.steadycam.core.VideoResolutionOption.FHD_1080P -> Quality.FHD
+                com.example.steadycam.core.VideoResolutionOption.HD_720P -> Quality.HD
+            }
+            val recorder = Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(quality))
+                .build()
+            val videoBuilder = VideoCapture.Builder(recorder)
+                .setTargetFrameRate(Range(60, 60))
+            camera2Controller.configureUseCaseSession(
+                builder = videoBuilder,
+                lens = lens,
+                targetFps = 60,
+                stabilizationMode = settings.stabilizationMode,
+                captureMode = CaptureMode.VIDEO,
+                nativeDirectVideoCapture = true
+            )
+            videoBuilder.build()
+        } else {
+            null
+        }
+        videoCapture = newVideoCapture
+        directVideoCapture60Ready = false
+
         // Maximum-resolution JPEG is independent of RAW support. Some devices
         // expose the full-resolution JPEG stream but do not expose a compatible
         // CameraX RAW+JPEG pair. Do not make the 48 MP JPEG option depend on RAW.
@@ -622,28 +681,28 @@ class CameraEngine(
             lens.maximumResolutionPhotoSizes.any {
                 it.width.toLong() * it.height >= MIN_48MP_PIXELS
             }
-        val cameraXSupportsRawJpeg = if (hasMaximumResolution48 && lens.supportsRawCapture) {
+        val cameraXImageCapabilities = if (hasMaximumResolution48) {
             runCatching {
-                val info = provider.getCameraInfo(selector)
-                ImageCapture.getImageCaptureCapabilities(info)
-                    .supportedOutputFormats
-                    .contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
-            }.getOrDefault(false)
+                ImageCapture.getImageCaptureCapabilities(provider.getCameraInfo(selector))
+            }.getOrNull()
         } else {
-            false
+            null
         }
-        // CameraX's regular ImageCapture JPEG selector reads the normal
-        // SCALER_STREAM_CONFIGURATION_MAP. The separate maximum-resolution
-        // pixel mode is only enabled here when CameraX also advertises the
-        // paired RAW+JPEG route that this app can actually capture and save.
-        // Never force SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION on a JPEG-only
-        // session that CameraX has not confirmed as compatible.
-        maximumResolutionJpegAvailable = hasMaximumResolution48 && cameraXSupportsRawJpeg
+        val cameraXSupportsRawJpeg = cameraXImageCapabilities
+            ?.supportedOutputFormats
+            ?.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG) == true
+        val cameraXSupportsUltraHighResolution = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            cameraXImageCapabilities?.isUltraHighResolutionSensorSupported == true
+
+        // CameraX 1.8 selects the maximum-resolution stream map and sensor pixel
+        // mode itself. A JPEG-only still must not depend on a RAW+JPEG capability.
+        maximumResolutionJpegAvailable =
+            hasMaximumResolution48 && cameraXSupportsUltraHighResolution
         fullSensorRawJpegAvailable = cameraXSupportsRawJpeg
         val useMaximumResolutionJpeg =
             usesMaximumResolutionJpeg(lens, settings) && maximumResolutionJpegAvailable
-        val useFullSensorRawJpeg = useMaximumResolutionJpeg
-        fullSensorRawJpegCaptureEnabled = useFullSensorRawJpeg
+        val useFullSensorRawJpeg = false
+        fullSensorRawJpegCaptureEnabled = false
 
         // ImageCapture is not needed while recording video. Keeping the
         // still-capture stream bound can restrict the camera's available
@@ -654,13 +713,15 @@ class CameraEngine(
                 .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
                 .setJpegQuality(100)
 
-            if (useFullSensorRawJpeg) {
-                captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            // JPEG-only maximum-resolution mode. CameraX performs the
+            // matching sensor-pixel-mode and stream-map configuration.
+            if (useMaximumResolutionJpeg) {
+                captureBuilder.setUltraHighResolutionSensorEnabled(true)
             }
             camera2Controller.configureImageCaptureQuality(
                 builder = captureBuilder,
                 lens = lens,
-                maximumResolutionMode = useMaximumResolutionJpeg,
+                maximumResolutionMode = false,
                 exposureState = manualControlsEngine.state.value
             )
 
@@ -746,6 +807,7 @@ class CameraEngine(
         val activeUseCases = mutableListOf<UseCase>(newPreview)
         imageAnalysis?.let { activeUseCases.add(it) }
         capture?.let { activeUseCases.add(it) }
+        newVideoCapture?.let { activeUseCases.add(it) }
 
         // Ask CameraX which frame-rate ranges are actually supported by this
         // exact combination (preview + capture/analysis), rather than relying
@@ -755,9 +817,25 @@ class CameraEngine(
             *activeUseCases.toTypedArray()
         ).build()
         val cameraInfo = provider.getCameraInfo(selector)
-        val supportedSessionRanges = runCatching {
+        var supportedSessionRanges = runCatching {
             cameraInfo.getSupportedFrameRateRanges(baseSessionConfig)
         }.getOrDefault(emptySet())
+
+        // If the recorder + preview combination cannot actually run at 60, remove
+        // the recorder use case and retain the existing GL route. No 30fps session
+        // is allowed to masquerade as a 60fps recording pipeline.
+        if (newVideoCapture != null &&
+            supportedSessionRanges.none { it.lower <= 60 && it.upper >= 60 }
+        ) {
+            activeUseCases.remove(newVideoCapture)
+            videoCapture = null
+            val previewOnlyConfig = SessionConfig.Builder(
+                *activeUseCases.toTypedArray()
+            ).build()
+            supportedSessionRanges = runCatching {
+                cameraInfo.getSupportedFrameRateRanges(previewOnlyConfig)
+            }.getOrDefault(emptySet())
+        }
 
         // Photo mode does not inherit a previously selected video frame rate.
         // Keep the camera preview/session at 30 FPS while still photography is active.
@@ -815,6 +893,8 @@ class CameraEngine(
         }
 
         boundCamera = camera
+        directVideoCapture60Ready = videoCapture != null &&
+            selectedRange?.let { it.lower <= 60 && it.upper >= 60 } == true
 
         camera.cameraInfo.cameraState.observe(lifecycleOwner) { camState ->
             val err = camState.error
@@ -1071,10 +1151,11 @@ class CameraEngine(
 
         val allSupported = lens?.supportedVideoSizes.orEmpty()
         val sixtyFpsOnly = settings.captureMode == CaptureMode.VIDEO &&
-            settings.targetFps >= 60 && lens?.supported60FpsSizes?.isNotEmpty() == true
+            settings.targetFps >= 60
         val supported = if (sixtyFpsOnly) {
-            val allowed60 = lens?.supported60FpsSizes.orEmpty().toSet()
-            allSupported.filter { it in allowed60 }
+            val recorderSizes = lens?.supported60FpsRecordingSizes.orEmpty()
+            if (recorderSizes.isNotEmpty()) recorderSizes
+            else lens?.supported60FpsSizes.orEmpty()
         } else {
             allSupported
         }

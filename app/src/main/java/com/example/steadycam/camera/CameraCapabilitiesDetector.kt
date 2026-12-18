@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraMetadata
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
 import android.util.Rational
@@ -198,6 +199,24 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 } else {
                     emptyList()
                 }
+
+                // Direct CameraX VideoCapture uses a recorder-compatible camera output.
+                // Some OEMs report its stream timings differently from SurfaceTexture preview.
+                val mediaRecorderSizes = runCatching {
+                    map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                val supported60FpsRecordingSizes = if (
+                    has60FpsAeRange && map != null && mediaRecorderSizes.isNotEmpty()
+                ) {
+                    mediaRecorderSizes.filter { size ->
+                        val minFrameDurationNs = runCatching {
+                            map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+                        }.getOrDefault(Long.MAX_VALUE)
+                        minFrameDurationNs == 0L || minFrameDurationNs <= 16_700_000L
+                    }
+                } else {
+                    emptyList()
+                }
                 val regularPhotoSizes = runCatching {
                     map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
@@ -243,11 +262,13 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     maxOf(it.width, it.height) >= 3840 &&
                         minOf(it.width, it.height) >= 2160
                 }
-                val supports60Fps = supported60FpsSizes.isNotEmpty()
-                val supports4k60 = supported60FpsSizes.any {
-                    maxOf(it.width, it.height) >= 3840 &&
-                        minOf(it.width, it.height) >= 2160
-                }
+                val supports60Fps =
+                    supported60FpsSizes.isNotEmpty() || supported60FpsRecordingSizes.isNotEmpty()
+                val supports4k60 =
+                    (supported60FpsSizes + supported60FpsRecordingSizes).any {
+                        maxOf(it.width, it.height) >= 3840 &&
+                            minOf(it.width, it.height) >= 2160
+                    }
 
                 val equivalentFocal = equivalentFocalLength35mm(chars)
                 val rawFocal = focalLengths.firstOrNull() ?: rearFocalPrimary
@@ -306,6 +327,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     supportedNoiseReductionModes = noiseReductionModes,
                     supportedFpsRanges = fpsRanges,
                     supported60FpsSizes = supported60FpsSizes,
+                    supported60FpsRecordingSizes = supported60FpsRecordingSizes,
                     supportedVideoSizes = videoSizes,
                     supportedPhotoSizes = photoSizes,
                     maximumResolutionPhotoSizes = maximumResolutionPhotoSizes,

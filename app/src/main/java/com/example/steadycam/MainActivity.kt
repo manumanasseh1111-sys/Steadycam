@@ -1124,6 +1124,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVideoRecording() {
         val s = settingsManager.state.value
+
+        // True 60fps capture uses CameraX's native recorder surface. This avoids
+        // relying on the GL preview path to deliver 60 unique frames per second.
+        val nativeVideoCapture = cameraEngine.getVideoCapture()
+        if (nativeVideoCapture != null && cameraEngine.isDirectVideoCapture60Ready()) {
+            val resolutionLabel = when (s.resolution) {
+                com.example.steadycam.core.VideoResolutionOption.UHD_4K -> "4K UHD"
+                com.example.steadycam.core.VideoResolutionOption.FHD_1080P -> "1080p"
+                com.example.steadycam.core.VideoResolutionOption.HD_720P -> "720p"
+            }
+            Toast.makeText(
+                this,
+                "Native 60 FPS recording • hardware OIS/EIS. GL LUT and gyro post-stabilization are bypassed for this capture mode.",
+                Toast.LENGTH_LONG
+            ).show()
+            videoRecordingEngine.startCameraXRecording(
+                videoCapture = nativeVideoCapture,
+                requestedFps = 60,
+                requestedResolution = resolutionLabel,
+                bitrateMbps = s.videoBitrateMbps,
+                wantAudio = s.recordAudio,
+                onError = { err ->
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            "60 FPS recorder error: ${err.localizedMessage}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            )
+            return
+        }
+
         val lens = cameraEngine.getActiveLens()
         val requestedSize: Size = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
         val actualSize = cameraEngine.getBoundPreviewResolution()
