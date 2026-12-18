@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.exp
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class StabilizationStatus(
     val mode: StabilizationMode = StabilizationMode.GYRO_CINEMATIC,
@@ -55,6 +56,12 @@ class StabilizationEngine(
     private var filteredHorizonLockRoll = 0f
     private var hasFilteredHorizonLockRoll = false
 
+    // Sensor lifecycle callbacks and the GL renderer run on different threads.
+    // Queue resets and apply them only on the render thread to avoid mutating
+    // frame integrators while a frame is being calculated.
+    private val resetRequested = AtomicBoolean(false)
+    private var lastComputedMode: StabilizationMode? = null
+
     @Volatile
     var currentCropPercent: Int = 0
         private set
@@ -70,6 +77,18 @@ class StabilizationEngine(
     }
 
     fun resetIntegrators() {
+        resetRequested.set(true)
+    }
+
+    /**
+     * Applies lifecycle and mode-transition resets on the GL/render thread.
+     * A mode switch must never inherit gyro correction accumulated by the
+     * previous mode, otherwise returning to Gyro EIS can jump the preview.
+     */
+    private fun applyPendingResetIfNeeded(activeMode: StabilizationMode) {
+        if (!resetRequested.getAndSet(false) && activeMode == lastComputedMode) return
+
+        lastComputedMode = activeMode
         lastFrameTsNs = 0L
         integratedYaw = 0f
         integratedPitch = 0f
@@ -95,6 +114,7 @@ class StabilizationEngine(
         cameraTextureMatrix: FloatArray? = null
     ) {
         val activeMode = mode
+        applyPendingResetIfNeeded(activeMode)
         if (!gyroProcessor.hasGyroscope && !gyroProcessor.hasHorizonOrientation) {
             setIdentity(outMatrix3)
             currentCropPercent = 0
@@ -293,6 +313,9 @@ class StabilizationEngine(
         smoothedYaw *= recenterRetention
         integratedPitch *= recenterRetention
         smoothedPitch *= recenterRetention
+        // Keep the roll integrators bounded over very long recording sessions too.
+        integratedRoll *= recenterRetention
+        smoothedRoll *= recenterRetention
 
         val eisRoll = mapRollCorrectionToCameraImage(
             correctionRad = applyAngularDeadband(
