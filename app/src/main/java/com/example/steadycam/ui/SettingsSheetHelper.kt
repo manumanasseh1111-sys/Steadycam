@@ -329,7 +329,7 @@ object SettingsSheetHelper {
                     it.lower == 60 && it.upper == 60
                 }
                 val fpsAvailabilityDetail = when {
-                    !has60AeRange -> "Camera2 does not expose an AE range containing 60 FPS"
+                    !has60AeRange -> "Camera2 does not expose a fixed 60-60 FPS AE range"
                     lens.supported60FpsSizes.isEmpty() -> "No CameraX PRIVATE stream passed 60 FPS frame-duration checks"
                     else -> "Available on the stream sizes listed below"
                 }
