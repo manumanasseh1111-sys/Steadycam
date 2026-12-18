@@ -14,6 +14,7 @@ import androidx.camera.camera2.interop.applyCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.ExtendableBuilder
 
+import com.example.steadycam.core.CaptureMode
 import com.example.steadycam.core.StabilizationMode
 import com.example.steadycam.core.WhiteBalancePreset
 
@@ -32,7 +33,8 @@ class Camera2Controller(
         builder: ExtendableBuilder<T>,
         lens: CameraLensInfo?,
         targetFps: Int,
-        stabilizationMode: StabilizationMode
+        stabilizationMode: StabilizationMode,
+        captureMode: CaptureMode
     ) {
         val extender = Camera2Interop.Extender(builder)
 
@@ -45,6 +47,15 @@ class Camera2Controller(
             extender.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                 chosenFpsRange
+            )
+        }
+
+        // Tell the HAL this repeating stream is feeding a video recording.
+        // Vendor camera pipelines can use a different ISP/timing path for video.
+        if (captureMode == CaptureMode.VIDEO) {
+            extender.setCaptureRequestOption(
+                CaptureRequest.CONTROL_CAPTURE_INTENT,
+                CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
             )
         }
 
