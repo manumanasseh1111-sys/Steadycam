@@ -418,9 +418,20 @@ class CameraEngine(
             cameraInfo.getSupportedFrameRateRanges(baseSessionConfig)
         }.getOrDefault(emptySet())
 
-        val requestedRange = supportedSessionRanges.firstOrNull {
+        val exactRequestedRange = supportedSessionRanges.firstOrNull {
             it.lower == settings.targetFps && it.upper == settings.targetFps
         }
+        // Some Camera2 devices expose 30-60 rather than a fixed 60-60 AE range.
+        // Prefer fixed 60 when available, otherwise use the narrowest range that
+        // includes 60 so the HAL can reach 60 FPS when exposure permits.
+        val adaptiveRequestedRange = if (settings.targetFps >= 60) {
+            supportedSessionRanges
+                .filter { it.lower <= 60 && it.upper >= 60 }
+                .minByOrNull { it.upper - it.lower }
+        } else {
+            null
+        }
+        val requestedRange = exactRequestedRange ?: adaptiveRequestedRange
         val fallbackRange = supportedSessionRanges.firstOrNull {
             it.lower == 30 && it.upper == 30
         } ?: supportedSessionRanges.firstOrNull {
