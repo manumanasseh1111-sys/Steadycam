@@ -194,9 +194,9 @@ class StabilizationEngine(
         // Stabilization correction = virtual - raw, clamped so we never over-crop
         val maxShiftUv = 0.065f * strength.coerceIn(0.1f, 1f)
         val fovApproxRad = 1.05f // ~60 deg vertical/horizontal FOV mapping
-        // Full 360-degree Horizon Lock is a roll-only lock. Applying the
-        // separate yaw/pitch EIS translation here needlessly enlarges the
-        // all-angle crop, so keep those translations for the other EIS modes.
+        // Both horizon modes are roll-only corrections. Applying the separate
+        // yaw/pitch EIS translation creates frame movement unrelated to horizon
+        // leveling, so leave translation to the cinematic EIS mode.
         val tx = if (
             activeMode == StabilizationMode.HORIZON_LOCK ||
             activeMode == StabilizationMode.HORIZON_LEVEL
