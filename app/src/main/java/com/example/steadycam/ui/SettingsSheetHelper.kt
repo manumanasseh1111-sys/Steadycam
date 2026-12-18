@@ -32,6 +32,7 @@ object SettingsSheetHelper {
         activeLens: CameraLensInfo?,
         report: DeviceCapabilityReport?,
         actualPreviewResolution: Size?,
+        fullSensorRawJpegAvailable: Boolean,
         onRebindRequested: () -> Unit
     ) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_settings_sheet, null)
@@ -66,21 +67,23 @@ object SettingsSheetHelper {
             area in 9_000_000L..16_000_000L
         }
         val largestPhotoSize = photoSizes.maxByOrNull { it.width.toLong() * it.height }
-        val supports48mp = (largestPhotoSize?.width?.toLong() ?: 0L) *
+        val standardJpeg48 = (largestPhotoSize?.width?.toLong() ?: 0L) *
             (largestPhotoSize?.height?.toLong() ?: 0L) >= 40_000_000L
-
-        rb12mp.text = if (supports12mp) "12 MP" else "Max available"
-        rb12mp.isEnabled = photoSizes.isNotEmpty()
         val maxPixelMode48 = activeLens?.maximumResolutionPhotoSizes.orEmpty().any {
             it.width.toLong() * it.height >= 40_000_000L
         }
+        val supports48mp = standardJpeg48 || fullSensorRawJpegAvailable
+
+        rb12mp.text = if (supports12mp) "12 MP" else "Max available"
+        rb12mp.isEnabled = photoSizes.isNotEmpty()
         rb48mp.text = when {
-            supports48mp -> "48 MP"
-            maxPixelMode48 -> "48 MP (Camera2 path)"
+            fullSensorRawJpegAvailable -> "48 MP (Full sensor RAW+JPEG)"
+            standardJpeg48 -> "48 MP"
+            maxPixelMode48 -> "48 MP (RAW mode unavailable)"
             else -> "48 MP (Unavailable)"
         }
-        // CameraX's ResolutionSelector cannot select the separate maximum-resolution
-        // sensor pixel mode. Keep that path visibly distinct instead of pretending it works.
+        // Enable the separate maximum-resolution route only when both Camera2
+        // maximum JPEG dimensions and CameraX RAW+JPEG capture are available.
         rb48mp.isEnabled = supports48mp
         if (current.photoResolution == PhotoResolutionOption.MP_48 && supports48mp) {
             rb48mp.isChecked = true
