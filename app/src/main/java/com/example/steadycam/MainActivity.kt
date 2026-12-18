@@ -869,12 +869,12 @@ class MainActivity : AppCompatActivity() {
         val unavailableReason = stabilizationModeUnavailableReason(s.stabilizationMode)
         binding.tvStabModeDescription.text = buildString {
             append(s.stabilizationMode.description)
-            append("\\nSensors: ${stabilizationSensorSummary()}")
-            if (unavailableReason != null) append("\\nUnavailable: $unavailableReason")
+            append("\nSensors: ${stabilizationSensorSummary()}")
+            if (unavailableReason != null) append("\nUnavailable: $unavailableReason")
             if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
-                append("\\nUses angle-aware crop to keep one coherent frame through full rotation.")
+                append("\nUses angle-aware crop to keep one coherent frame through full rotation.")
             }
-            append("\\nPreview crop: ${stabilizationEngine.currentCropPercent}%")
+            append("\nPreview crop: ${stabilizationEngine.currentCropPercent}%")
         }
         performanceManager.setProfile(s.performanceProfile)
     }
@@ -1197,6 +1197,7 @@ class MainActivity : AppCompatActivity() {
         cameraStarted = true
         graphicsEngine.start()
         cameraEngine.initializeCapabilities()
+        rebuildStabModeButtons()
         cameraEngine.bindCamera(this, settingsManager.state.value)
         buildLensButtons()
         updateActiveLensMeta()
