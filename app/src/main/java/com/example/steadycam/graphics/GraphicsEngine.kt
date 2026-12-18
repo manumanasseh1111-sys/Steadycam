@@ -717,7 +717,7 @@ class GraphicsEngine(
                     TAG,
                     "SurfaceTexture matrix=${texMatrix.joinToString(prefix = "[", postfix = "]") { "%.4f".format(java.util.Locale.US, it) }}, " +
                         "CameraX crop size=${activeCameraCropSize.width}x${activeCameraCropSize.height}, " +
-                        "cameraRollSign=${HorizonLockEngine.cameraImageRollSign(isFrontCamera, texMatrix)}, " +
+                        "cameraRollSign=${HorizonLockEngine.cameraImageRollSign(isFrontCamera, combinedCameraTextureMatrix)}, " +
                         "camera=${activeCameraSize.width}x${activeCameraSize.height}, " +
                         "display=${displayWidth}x${displayHeight}, " +
                         "encoder=${encoderWidth}x${encoderHeight}"
@@ -741,7 +741,7 @@ class GraphicsEngine(
 
         val sensorFrameTimestampNs = cameraFrameTimestampForSensors(frameTsNs)
         val cameraRollSign =
-            HorizonLockEngine.cameraImageRollSign(isFrontCamera, texMatrix)
+            HorizonLockEngine.cameraImageRollSign(isFrontCamera, combinedCameraTextureMatrix)
 
         stabilizationEngine.computeTransformMatrix(
             frameTimestampNs = sensorFrameTimestampNs,
