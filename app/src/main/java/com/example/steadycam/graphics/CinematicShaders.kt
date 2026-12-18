@@ -97,6 +97,58 @@ object CinematicShaders {
                 return texture(uSourceTex, clamp(uv, 0.001, 0.999)).rgb;
             }
 
+            // CAS-compatible transfer functions. Camera textures are gamma encoded;
+            // adaptive sharpening is performed in linear light to avoid exaggerated
+            // halos in midtones and highlights.
+            vec3 srgbToLinear(vec3 value) {
+                vec3 low = value / 12.92;
+                vec3 high = pow((value + 0.055) / 1.055, vec3(2.4));
+                return mix(low, high, step(vec3(0.04045), value));
+            }
+
+            vec3 linearToSrgb(vec3 value) {
+                value = max(value, vec3(0.0));
+                vec3 low = value * 12.92;
+                vec3 high = 1.055 * pow(value, vec3(1.0 / 2.4)) - 0.055;
+                return clamp(mix(low, high, step(vec3(0.0031308), value)), 0.0, 1.0);
+            }
+
+            // AMD FidelityFX CAS sharpen-only kernel (3x3 neighbourhood, no upscaling).
+            // The original MIT-licensed reference and attribution are recorded in
+            // THIRD_PARTY_NOTICES.md. This GLES 3.0 port uses the five axial samples
+            // from the reference's no-scaling path.
+            vec3 casSharpenLinear(
+                vec3 center,
+                vec3 north,
+                vec3 south,
+                vec3 east,
+                vec3 west,
+                float sharpness
+            ) {
+                vec3 minimumValue = min(center, min(min(north, south), min(east, west)));
+                vec3 maximumValue = max(center, max(max(north, south), max(east, west)));
+
+                // Contrast-adaptive negative-lobe amplitude. Flat regions receive
+                // controlled sharpening; high-contrast edges automatically receive less.
+                vec3 amplitude = clamp(
+                    min(minimumValue, vec3(1.0) - maximumValue) /
+                        max(maximumValue, vec3(0.0001)),
+                    0.0,
+                    1.0
+                );
+                amplitude = sqrt(amplitude);
+
+                // Map the 0..1 UI control onto the CAS negative-lobe range.
+                float peak = -1.0 / mix(8.0, 5.0, clamp(sharpness, 0.0, 1.0));
+                float weight = amplitude.g * peak;
+                float reciprocalWeight = 1.0 / (1.0 + 4.0 * weight);
+
+                vec3 sharpened = (
+                    (north + south + east + west) * weight + center
+                ) * reciprocalWeight;
+                return clamp(sharpened, 0.0, 1.0);
+            }
+
             void main() {
                 vec3 orig = sampleSource(vTexCoord);
 
@@ -112,27 +164,48 @@ object CinematicShaders {
                 }
 
                 vec3 color = orig;
-                vec3 blurred = orig;
 
-                // 1. Spatial edge-preserving noise reduction & sharpening (5-tap cross)
+                // 1. Contrast-adaptive sharpening (CAS) and optional edge-aware NR.
+                // Reuse the same four axial texture reads for both operations.
                 if (uNoiseReduction > 0.01 || uSharpness > 0.01) {
-                    vec3 n1 = sampleSource(vTexCoord + vec2(uTexelSize.x, 0.0));
-                    vec3 n2 = sampleSource(vTexCoord - vec2(uTexelSize.x, 0.0));
-                    vec3 n3 = sampleSource(vTexCoord + vec2(0.0, uTexelSize.y));
-                    vec3 n4 = sampleSource(vTexCoord - vec2(0.0, uTexelSize.y));
-                    blurred = (orig + n1 + n2 + n3 + n4) * 0.2;
+                    vec3 north = sampleSource(vTexCoord + vec2(0.0, uTexelSize.y));
+                    vec3 south = sampleSource(vTexCoord - vec2(0.0, uTexelSize.y));
+                    vec3 east = sampleSource(vTexCoord + vec2(uTexelSize.x, 0.0));
+                    vec3 west = sampleSource(vTexCoord - vec2(uTexelSize.x, 0.0));
+
+                    vec3 linearCenter = srgbToLinear(orig);
+                    vec3 linearNorth = srgbToLinear(north);
+                    vec3 linearSouth = srgbToLinear(south);
+                    vec3 linearEast = srgbToLinear(east);
+                    vec3 linearWest = srgbToLinear(west);
+
+                    vec3 linearFiltered = linearCenter;
+                    if (uSharpness > 0.01) {
+                        linearFiltered = casSharpenLinear(
+                            linearCenter,
+                            linearNorth,
+                            linearSouth,
+                            linearEast,
+                            linearWest,
+                            uSharpness
+                        );
+                    }
 
                     if (uNoiseReduction > 0.01) {
-                        float diff = length(orig - blurred);
-                        // smoothstep requires edge0 < edge1. Protect strong edges
-                        // from denoising and blend only low-contrast noise toward blur.
-                        float edgeWeight = 1.0 - smoothstep(0.02, 0.18, diff);
-                        color = mix(orig, blurred, uNoiseReduction * 0.75 * edgeWeight);
+                        vec3 linearBlurred = (
+                            linearCenter + linearNorth + linearSouth +
+                            linearEast + linearWest
+                        ) * 0.2;
+                        float localDifference = length(linearCenter - linearBlurred);
+                        float edgeWeight = 1.0 - smoothstep(0.018, 0.12, localDifference);
+                        linearFiltered = mix(
+                            linearFiltered,
+                            linearBlurred,
+                            clamp(uNoiseReduction * 0.55 * edgeWeight, 0.0, 0.8)
+                        );
                     }
-                    if (uSharpness > 0.01) {
-                        vec3 detail = color - blurred;
-                        color = clamp(color + detail * (uSharpness * 1.45), 0.0, 1.0);
-                    }
+
+                    color = linearToSrgb(linearFiltered);
                 }
 
                 $maskLogic
