@@ -184,26 +184,30 @@ object CinematicShaders {
                 // source rectangle. Fill those areas from the unwarped frame
                 // instead of forcing a larger digital crop. The sharp foreground
                 // remains at native scale; only the uncovered background is soft.
-                vec2 backgroundUv = clamp(vBackgroundTexCoord, vec2(0.001), vec2(0.999));
-                vec2 blurStep = max(uTexelSize, vec2(1.0 / 4096.0)) * 3.0;
-                vec3 backdrop =
-                    sampleSource(backgroundUv) +
-                    sampleSource(backgroundUv + vec2(blurStep.x, 0.0)) +
-                    sampleSource(backgroundUv - vec2(blurStep.x, 0.0)) +
-                    sampleSource(backgroundUv + vec2(0.0, blurStep.y)) +
-                    sampleSource(backgroundUv - vec2(0.0, blurStep.y)) +
-                    sampleSource(backgroundUv + blurStep) +
-                    sampleSource(backgroundUv - blurStep) +
-                    sampleSource(backgroundUv + vec2(blurStep.x, -blurStep.y)) +
-                    sampleSource(backgroundUv + vec2(-blurStep.x, blurStep.y));
-                backdrop = (backdrop / 9.0) * 0.78;
-
                 vec2 edgeDistance = min(vTexCoord, vec2(1.0) - vTexCoord);
                 float signedInsideDistance = min(edgeDistance.x, edgeDistance.y);
                 float foregroundWeight = smoothstep(0.0, 0.012, signedInsideDistance);
 
-                vec3 transformed = sampleSource(vTexCoord);
-                vec3 orig = mix(backdrop, transformed, foregroundWeight);
+                vec3 orig = sampleSource(vTexCoord);
+                // Avoid the nine-tap backdrop blur on pixels fully covered by
+                // the transformed image. Most pixels take this fast path during
+                // ordinary preview and stabilization, which keeps GPU cost low.
+                if (foregroundWeight < 0.999) {
+                    vec2 backgroundUv = clamp(vBackgroundTexCoord, vec2(0.001), vec2(0.999));
+                    vec2 blurStep = max(uTexelSize, vec2(1.0 / 4096.0)) * 3.0;
+                    vec3 backdrop =
+                        sampleSource(backgroundUv) +
+                        sampleSource(backgroundUv + vec2(blurStep.x, 0.0)) +
+                        sampleSource(backgroundUv - vec2(blurStep.x, 0.0)) +
+                        sampleSource(backgroundUv + vec2(0.0, blurStep.y)) +
+                        sampleSource(backgroundUv - vec2(0.0, blurStep.y)) +
+                        sampleSource(backgroundUv + blurStep) +
+                        sampleSource(backgroundUv - blurStep) +
+                        sampleSource(backgroundUv + vec2(blurStep.x, -blurStep.y)) +
+                        sampleSource(backgroundUv + vec2(-blurStep.x, blurStep.y));
+                    backdrop = (backdrop / 9.0) * 0.78;
+                    orig = mix(backdrop, orig, foregroundWeight);
+                }
 
                 if (uCompareEnabled == 1) {
                     if (abs(vScreenUv.x - uCompareSplit) < 0.003) {
