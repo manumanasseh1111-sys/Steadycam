@@ -189,10 +189,26 @@ class CameraEngine(
         val report =
             _capabilityReport.value ?: initializeCapabilities()
 
-        val chosenLens =
+        // A caller that explicitly requests a lens must get that exact
+        // physical/logical route. Falling back to the main camera here made a
+        // failed 0.6x switch look successful while keeping the 1x sensor active.
+        val chosenLens = if (targetCameraId != null) {
             report.lenses.firstOrNull { it.cameraId == targetCameraId }
-                ?: report.lenses.firstOrNull { !it.isFront }
+        } else {
+            report.lenses.firstOrNull { !it.isFront }
                 ?: report.lenses.firstOrNull()
+        }
+
+        if (targetCameraId != null && chosenLens == null) {
+            _events.tryEmit(
+                SteadyCamEvent.Error(
+                    "Requested Camera Unavailable",
+                    "The requested lens is not exposed by this device. The active camera was not silently changed.",
+                    false
+                )
+            )
+            return
+        }
 
         if (chosenLens == null) {
             _events.tryEmit(
