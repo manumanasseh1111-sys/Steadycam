@@ -136,6 +136,9 @@ class CameraEngine(
 
     fun getBoundCamera(): Camera? = boundCamera
 
+    /** Actual negotiated CameraX preview stream dimensions, not the requested preset. */
+    fun getBoundPreviewResolution(): Size? = preview?.resolutionInfo?.resolution
+
     fun bindCamera(
         lifecycleOwner: LifecycleOwner,
         settings: CameraSettingsState,
@@ -227,6 +230,16 @@ class CameraEngine(
         val previewBuilder =
             Preview.Builder()
                 .setResolutionSelector(previewResSelector)
+
+        // CameraX has its own target-frame-rate hint in addition to Camera2
+        // interop. Keep both requests aligned so the stream selector can choose
+        // a resolution/frame-rate combination that the HAL can actually run.
+        camera2Controller.chooseBestFpsRange(
+            lens.supportedFpsRanges,
+            settings.targetFps
+        )?.let { targetRange ->
+            previewBuilder.setTargetFrameRate(targetRange)
+        }
 
         camera2Controller.configureUseCaseSession(
             builder = previewBuilder,
