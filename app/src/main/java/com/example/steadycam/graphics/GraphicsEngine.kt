@@ -60,6 +60,9 @@ class GraphicsEngine(
 
     private var videoRecorder: VideoRecordingEngine? = null
 
+    @Volatile
+    private var rotateEncoderOutput90: Boolean = false
+
     private var oesTextureId = 0
     private var lutTextureId = 0
 
@@ -86,6 +89,7 @@ class GraphicsEngine(
     private var uTexMatrixLoc = -1
     private var uStabMatrixLoc = -1
     private var uAspectScaleLoc = -1
+    private var uRotateOutput90Loc = -1
     private var uSourceTexLoc = -1
     private var uLutTexLoc = -1
     private var uHasLutLoc = -1
@@ -278,6 +282,9 @@ class GraphicsEngine(
 
         uAspectScaleLoc =
             GLES30.glGetUniformLocation(programId, "uAspectScale")
+
+        uRotateOutput90Loc =
+            GLES30.glGetUniformLocation(programId, "uRotateOutput90")
 
         uSourceTexLoc =
             GLES30.glGetUniformLocation(programId, "uSourceTex")
@@ -597,7 +604,8 @@ class GraphicsEngine(
         surface: Surface?,
         width: Int,
         height: Int,
-        recorder: VideoRecordingEngine?
+        recorder: VideoRecordingEngine?,
+        rotateOutput90: Boolean = false
     ) {
         glHandler?.post {
             val core = eglCore ?: return@post
@@ -616,6 +624,7 @@ class GraphicsEngine(
             encoderHeight = height.coerceAtLeast(1)
 
             videoRecorder = recorder
+            rotateEncoderOutput90 = rotateOutput90
 
             if (surface != null && surface.isValid) {
                 try {
@@ -791,7 +800,8 @@ class GraphicsEngine(
                 drawQuad(
                     encoderWidth,
                     encoderHeight,
-                    allowBeforeAfterCompare = false
+                    allowBeforeAfterCompare = false,
+                    rotateOutput90 = rotateEncoderOutput90
                 )
 
                 val adjustedTsNs =
@@ -819,10 +829,17 @@ class GraphicsEngine(
     private fun drawQuad(
         viewW: Int,
         viewH: Int,
-        allowBeforeAfterCompare: Boolean
+        allowBeforeAfterCompare: Boolean,
+        rotateOutput90: Boolean = false
     ) {
-        // Fill the target with the camera image without stretching.
-        val vp = coverViewport(viewW, viewH)
+        // For portrait recording we encode landscape-sized pixels and set the MP4
+        // orientation hint. The output is already rotated into that landscape
+        // buffer, so it must use the full encoder viewport without center-cropping.
+        val vp = if (rotateOutput90) {
+            intArrayOf(0, 0, viewW, viewH)
+        } else {
+            coverViewport(viewW, viewH)
+        }
 
         // Clear the whole target first, then draw inside the cover viewport.
         GLES30.glViewport(0, 0, viewW, viewH)
@@ -877,13 +894,18 @@ class GraphicsEngine(
 
         // FIX: the shader needs the aspect ratio of the area it draws into,
         // so rotation from stabilization / horizon lock isn't stretched.
-        val drawAspect = vp[2].toFloat() / vp[3].toFloat()
+        val drawAspect = if (rotateOutput90) {
+            stabilizationEngine.aspectRatio.coerceIn(0.25f, 4f)
+        } else {
+            vp[2].toFloat() / vp[3].toFloat()
+        }
 
         if (drawAspect >= 1f) {
             GLES30.glUniform2f(uAspectScaleLoc, drawAspect, 1f)
         } else {
             GLES30.glUniform2f(uAspectScaleLoc, 1f, 1f / drawAspect)
         }
+        GLES30.glUniform1i(uRotateOutput90Loc, if (rotateOutput90) 1 else 0)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
