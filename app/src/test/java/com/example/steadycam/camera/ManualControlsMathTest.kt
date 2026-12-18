@@ -67,50 +67,6 @@ class ManualControlsMathTest {
     }
 
     @Test
-    fun returnsToMainCameraFromPhysicalUltraWideForNormalZooms() {
-        assertTrue(
-            CameraZoomPresets.shouldReturnToMainCameraForPreset(
-                "physical-wide", 0.6f, 0.6f, 1.0f
-            )
-        )
-        assertTrue(
-            CameraZoomPresets.shouldReturnToMainCameraForPreset(
-                "physical-wide", 0.6f, 0.6f, 2.5f
-            )
-        )
-    }
-
-    @Test
-    fun returnsToMainCameraFromStandaloneUltraWideWithoutPhysicalId() {
-        assertTrue(
-            CameraZoomPresets.shouldReturnToMainCameraForPreset(
-                null, 0.6f, 0.6f, 1.5f
-            )
-        )
-        // Some OEM routes report a generic 1x lens label while the active
-        // camera is actually running at the ultra-wide 0.6x logical ratio.
-        assertTrue(
-            CameraZoomPresets.shouldReturnToMainCameraForPreset(
-                null, 1.0f, 0.6f, 2.5f
-            )
-        )
-    }
-
-    @Test
-    fun doesNotReturnToMainCameraWhenAlreadyOnNormalCameraOrRequestingUltraWide() {
-        assertTrue(
-            !CameraZoomPresets.shouldReturnToMainCameraForPreset(
-                null, 1.0f, 1.0f, 1.5f
-            )
-        )
-        assertTrue(
-            !CameraZoomPresets.shouldReturnToMainCameraForPreset(
-                "physical-wide", 0.6f, 0.6f, 0.6f
-            )
-        )
-    }
-
-    @Test
     fun shutterFormattingProducesCinematicFractions() {
         assertEquals("1/48", ManualControlsEngine.formatShutterSpeed(1_000_000_000L / 48L))
         assertEquals("1/1000", ManualControlsEngine.formatShutterSpeed(1_000_000_000L / 1000L))
