@@ -37,97 +37,102 @@
         app:layout_constraintTop_toTopOf="parent" />
 
     <!-- Top Cinema Control Bar -->
-    <LinearLayout
+    <HorizontalScrollView
         android:id="@+id/topBar"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="10dp"
         android:layout_marginTop="10dp"
         android:background="@drawable/bg_pill_glass"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="8dp"
+        android:fillViewport="true"
+        android:overScrollMode="never"
+        android:scrollbars="none"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <TextView
-            android:id="@+id/tvBrand"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:letterSpacing="0.08"
-            android:text="STEADYCAM PRO"
-            android:textColor="@color/sc_amber"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp">
 
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            <TextView
+                android:id="@+id/tvBrand"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:letterSpacing="0.08"
+                android:text="STEADYCAM PRO"
+                android:textColor="@color/sc_amber"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/btnResFpsPill"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="4dp"
-            android:text="1080p • 30"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            <!-- Keep flash/torch reachable before the horizontally scrolling status pills. -->
+            <TextView
+                android:id="@+id/btnFlash"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill_glass"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="FLASH OFF"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="11sp" />
 
-        <TextView
-            android:id="@+id/btnStabPill"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="4dp"
-            android:text="GYRO"
-            android:textColor="@color/sc_emerald"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            <TextView
+                android:id="@+id/btnResFpsPill"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill_glass"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="1080p • 30"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/btnFlash"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="4dp"
-            android:text="FLASH OFF"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="11sp" />
+            <TextView
+                android:id="@+id/btnStabPill"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill_glass"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="GYRO"
+                android:textColor="@color/sc_emerald"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/btnPerfHud"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="4dp"
-            android:text="HUD"
-            android:textColor="@color/sc_text_secondary"
-            android:textSize="11sp" />
+            <TextView
+                android:id="@+id/btnPerfHud"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill_glass"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
+                android:text="HUD"
+                android:textColor="@color/sc_text_secondary"
+                android:textSize="11sp" />
 
-        <TextView
-            android:id="@+id/btnSettings"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_pill_glass"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="4dp"
-            android:text="⚙"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="13sp" />
-    </LinearLayout>
+            <TextView
+                android:id="@+id/btnSettings"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_glass"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="⚙"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
 
     <!-- Live Camera2 Telemetry & AI Status Strip -->
     <TextView
