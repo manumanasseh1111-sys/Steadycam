@@ -203,6 +203,11 @@ class VideoRecordingEngine(
         }
     }
 
+    private data class HardwareVideoEncoderCandidate(
+        val info: MediaCodecInfo,
+        val codecCapabilities: MediaCodecInfo.CodecCapabilities
+    )
+
     private fun createHardwareVideoEncoder(
         mime: String,
         width: Int,
@@ -210,34 +215,56 @@ class VideoRecordingEngine(
         fps: Int,
         requestedBitrateBps: Int
     ): ConfiguredVideoEncoder {
-        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            .asSequence()
-            .filter { info ->
-                info.isEncoder &&
-                    isHardwareEncoder(info) &&
-                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+        // Build an explicitly typed candidate list. Avoid chained Sequence
+        // destructuring here: Kotlin can infer the iterator as both
+        // Enumeration and Iterable when Android platform types are involved.
+        val candidates = mutableListOf<HardwareVideoEncoderCandidate>()
+        val codecInfos: Array<MediaCodecInfo> =
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+
+        for (info: MediaCodecInfo in codecInfos) {
+            if (!info.isEncoder || !isHardwareEncoder(info)) continue
+
+            var mimeSupported = false
+            for (supportedType: String in info.supportedTypes) {
+                if (supportedType.equals(mime, ignoreCase = true)) {
+                    mimeSupported = true
+                    break
+                }
             }
-            .mapNotNull { info ->
-                runCatching {
-                    val caps = info.getCapabilitiesForType(mime)
-                    if (!caps.colorFormats.contains(
-                            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                        )
-                    ) {
-                        null
-                    } else {
-                        info to caps
-                    }
-                }.getOrNull()
+            if (!mimeSupported) continue
+
+            val codecCaps: MediaCodecInfo.CodecCapabilities = try {
+                info.getCapabilitiesForType(mime)
+            } catch (_: Throwable) {
+                continue
             }
-            .filter { (_, caps) ->
-                runCatching {
-                    caps.videoCapabilities.areSizeAndRateSupported(width, height, fps.toDouble()) ||
-                        caps.videoCapabilities.areSizeAndRateSupported(height, width, fps.toDouble())
-                }.getOrDefault(false)
+
+            if (!codecCaps.colorFormats.contains(
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+            ) {
+                continue
             }
-            .sortedBy { (info, _) -> info.name }
-            .toList()
+
+            val videoCaps: MediaCodecInfo.VideoCapabilities =
+                codecCaps.videoCapabilities
+            val supportsRequestedMode = runCatching {
+                videoCaps.areSizeAndRateSupported(width, height, fps.toDouble()) ||
+                    videoCaps.areSizeAndRateSupported(height, width, fps.toDouble())
+            }.getOrDefault(false)
+
+            if (supportsRequestedMode) {
+                candidates.add(
+                    HardwareVideoEncoderCandidate(
+                        info = info,
+                        codecCapabilities = codecCaps
+                    )
+                )
+            }
+        }
+
+        candidates.sortBy { candidate -> candidate.info.name }
 
         if (candidates.isEmpty()) {
             throw IllegalArgumentException(
@@ -264,10 +291,20 @@ class VideoRecordingEngine(
         )
 
         val failures = mutableListOf<String>()
-        for ((info, caps) in candidates) {
-            val bitrateRange = caps.videoCapabilities.bitrateRange
-            val effectiveBitrate = desiredBitrateBps
-                .coerceIn(bitrateRange.lower, bitrateRange.upper)
+        for (candidate: HardwareVideoEncoderCandidate in candidates) {
+            val info: MediaCodecInfo = candidate.info
+            val codecCaps: MediaCodecInfo.CodecCapabilities = candidate.codecCapabilities
+            val encoderCaps: MediaCodecInfo.EncoderCapabilities =
+                codecCaps.encoderCapabilities
+            val videoCaps: MediaCodecInfo.VideoCapabilities =
+                codecCaps.videoCapabilities
+
+            val bitrateRange = videoCaps.bitrateRange
+            val effectiveBitrate = desiredBitrateBps.coerceIn(
+                bitrateRange.lower,
+                bitrateRange.upper
+            )
+
             val format = MediaFormat.createVideoFormat(mime, width, height).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
@@ -276,7 +313,7 @@ class VideoRecordingEngine(
                 setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                if (caps.encoderCapabilities.isBitrateModeSupported(
+                if (encoderCaps.isBitrateModeSupported(
                         MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
                     )
                 ) {
@@ -287,28 +324,35 @@ class VideoRecordingEngine(
                 }
             }
 
-            val codec = try {
+            val codec: MediaCodec = try {
                 MediaCodec.createByCodecName(info.name)
             } catch (t: Throwable) {
-                failures += "${info.name}: ${t.message}"
+                failures.add("${info.name}: ${t.message}")
                 continue
             }
+
             try {
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.configure(
+                    format,
+                    null,
+                    null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE
+                )
                 return ConfiguredVideoEncoder(
                     codec = codec,
                     codecName = info.name,
                     bitrateBps = effectiveBitrate
                 )
             } catch (t: Throwable) {
-                failures += "${info.name}: ${t.message}"
+                failures.add("${info.name}: ${t.message}")
                 runCatching { codec.release() }
             }
         }
 
         throw IllegalStateException(
             "Hardware encoder candidates were found, but none could configure " +
-                "${width}x${height} at $fps FPS. " + failures.joinToString(" | ")
+                "${width}x${height} at $fps FPS. " +
+                failures.joinToString(" | ")
         )
     }
 
