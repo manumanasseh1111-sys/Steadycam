@@ -23,6 +23,8 @@ class TrackingOverlayView @JvmOverloads constructor(
     private var focusRingX: Float = -1f
     private var focusRingY: Float = -1f
     private var focusRingStartMs: Long = 0L
+    private var focusRingToken: Long = 0L
+    private var focusSuccessful: Boolean? = null
 
     private val lockedBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(245, 166, 35)
@@ -58,10 +60,19 @@ class TrackingOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun showFocusTap(normX: Float, normY: Float) {
+    fun showFocusTap(normX: Float, normY: Float): Long {
+        focusRingToken += 1L
+        focusSuccessful = null
         focusRingX = normX
         focusRingY = normY
         focusRingStartMs = SystemClock.elapsedRealtime()
+        invalidate()
+        return focusRingToken
+    }
+
+    fun showFocusResult(token: Long, successful: Boolean) {
+        if (token != focusRingToken) return
+        focusSuccessful = successful
         invalidate()
     }
 
@@ -94,10 +105,15 @@ class TrackingOverlayView @JvmOverloads constructor(
         }
 
         val elapsed = SystemClock.elapsedRealtime() - focusRingStartMs
-        if (focusRingX >= 0f && elapsed in 0..1600L) {
+        if (focusRingX >= 0f && elapsed in 0..2200L) {
             val fx = focusRingX * w
             val fy = focusRingY * h
-            val alpha = ((1f - elapsed / 1600f) * 255).toInt().coerceIn(0, 255)
+            val alpha = ((1f - elapsed / 2200f) * 255).toInt().coerceIn(0, 255)
+            focusPaint.color = when (focusSuccessful) {
+                true -> Color.rgb(64, 210, 130)
+                false -> Color.rgb(245, 90, 80)
+                null -> Color.rgb(245, 166, 35)
+            }
             focusPaint.alpha = alpha
             val radius = 48f - (elapsed.coerceAtMost(250L) / 250f) * 10f
             canvas.drawCircle(fx, fy, radius, focusPaint)

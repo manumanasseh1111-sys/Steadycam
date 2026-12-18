@@ -89,6 +89,17 @@ class GraphicsEngine(
 
     private val combinedCameraTextureMatrix = FloatArray(16)
 
+    @Volatile
+    private var focusPreviewTransform: FocusPreviewTransform? = null
+
+    fun mapDisplayPointToCameraSurface(
+        normalizedX: Float,
+        normalizedY: Float
+    ): Pair<Float, Float>? =
+        focusPreviewTransform?.let {
+            FocusPointMapper.displayToSurface(normalizedX, normalizedY, it)
+        }
+
     private var programId = 0
 
     private var uTexMatrixLoc = -1
@@ -573,6 +584,7 @@ class GraphicsEngine(
         requestedDisplaySurface = surface
         requestedDisplayWidth = width.coerceAtLeast(1)
         requestedDisplayHeight = height.coerceAtLeast(1)
+        if (surface == null) focusPreviewTransform = null
 
         val handler = glHandler
 
@@ -927,6 +939,22 @@ class GraphicsEngine(
             stabilizationEngine.aspectRatio.coerceIn(0.25f, 4f)
         } else {
             vp[2].toFloat() / vp[3].toFloat()
+        }
+
+        if (!rotateOutput90 && drawAspect.isFinite() && drawAspect > 0f) {
+            val aspectScaleX = if (drawAspect >= 1f) drawAspect else 1f
+            val aspectScaleY = if (drawAspect >= 1f) 1f else 1f / drawAspect
+            focusPreviewTransform = FocusPreviewTransform(
+                viewWidth = viewW,
+                viewHeight = viewH,
+                viewportLeft = vp[0],
+                viewportBottom = vp[1],
+                viewportWidth = vp[2],
+                viewportHeight = vp[3],
+                aspectScaleX = aspectScaleX,
+                aspectScaleY = aspectScaleY,
+                stabilizationMatrix = stabMatrix.copyOf()
+            )
         }
 
         if (drawAspect >= 1f) {

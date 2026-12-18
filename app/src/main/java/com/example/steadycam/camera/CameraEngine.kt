@@ -891,38 +891,70 @@ class CameraEngine(
     fun triggerFocusAndMetering(
         normalizedX: Float,
         normalizedY: Float,
-        lockFocus: Boolean = false
+        lockFocus: Boolean = false,
+        onFocusResult: ((Boolean) -> Unit)? = null
     ) {
-        val cam = boundCamera ?: return
+        val cam = boundCamera
+        val activePreview = preview
+        if (cam == null || activePreview == null) {
+            onFocusResult?.invoke(false)
+            return
+        }
 
         if (!manualControlsEngine.state.value.isAutoFocus) {
             manualControlsEngine.update {
                 it.copy(isAutoFocus = true)
             }
+            lastSettings?.let { applyManualControlsNow(it) }
         }
 
+        // Include Preview so CameraX converts the normalized point using the
+        // actual bound preview aspect ratio instead of treating it as square.
         val factory: MeteringPointFactory =
-            SurfaceOrientedMeteringPointFactory(1f, 1f)
-
+            SurfaceOrientedMeteringPointFactory(1f, 1f, activePreview)
         val point = factory.createPoint(
-            normalizedX.coerceIn(0.02f, 0.98f),
-            normalizedY.coerceIn(0.02f, 0.98f)
+            normalizedX.coerceIn(0.01f, 0.99f),
+            normalizedY.coerceIn(0.01f, 0.99f),
+            0.12f
         )
 
-        val actionBuilder =
-            FocusMeteringAction.Builder(
-                point,
-                FocusMeteringAction.FLAG_AF or
-                        FocusMeteringAction.FLAG_AE
-            )
-
+        val actionBuilder = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        )
         if (!lockFocus) {
-            actionBuilder.setAutoCancelDuration(4, TimeUnit.SECONDS)
+            // Lock the requested point briefly, then let continuous AF resume.
+            actionBuilder.setAutoCancelDuration(2, TimeUnit.SECONDS)
         } else {
             actionBuilder.disableAutoCancel()
         }
 
-        cam.cameraControl.startFocusAndMetering(actionBuilder.build())
+        val action = actionBuilder.build()
+        if (!cam.cameraInfo.isFocusMeteringSupported(action)) {
+            Log.w(TAG, "Tap-to-focus is not supported by the active camera")
+            onFocusResult?.invoke(false)
+            return
+        }
+
+        val focusFuture = runCatching {
+            cam.cameraControl.startFocusAndMetering(action)
+        }.getOrElse { error ->
+            Log.w(TAG, "Unable to start tap-to-focus", error)
+            onFocusResult?.invoke(false)
+            return
+        }
+
+        focusFuture.addListener({
+            val successful = runCatching {
+                focusFuture.get().isFocusSuccessful &&
+                    getActiveLens()?.supportedAfModes?.isNotEmpty() == true
+            }.getOrElse { error ->
+                Log.w(TAG, "Tap-to-focus did not complete successfully", error)
+                false
+            }
+            Log.d(TAG, "Tap-to-focus completed: success=$successful")
+            onFocusResult?.invoke(successful)
+        }, ContextCompat.getMainExecutor(context))
     }
 
     fun resolvePreviewOrRecordingSize(

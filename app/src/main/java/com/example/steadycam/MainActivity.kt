@@ -223,11 +223,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupUiListeners() {
         binding.glCameraView.onTapNormalized = { nx, ny ->
-            binding.trackingOverlayView.showFocusTap(nx, ny)
+            val focusToken = binding.trackingOverlayView.showFocusTap(nx, ny)
             if (settingsManager.state.value.aiTrackingEnabled) {
                 trackingEngine.selectTargetAt(nx, ny)
             }
-            cameraEngine.triggerFocusAndMetering(nx, ny)
+            val surfacePoint = graphicsEngine.mapDisplayPointToCameraSurface(nx, ny)
+            val focusX = surfacePoint?.first ?: nx
+            val focusY = surfacePoint?.second ?: ny
+            cameraEngine.triggerFocusAndMetering(focusX, focusY) { successful ->
+                binding.trackingOverlayView.showFocusResult(focusToken, successful)
+            }
         }
 
         binding.glCameraView.onPinchZoomScale = { scaleFactor ->
@@ -240,6 +245,10 @@ class MainActivity : AppCompatActivity() {
         binding.seekZoomPreset.setOnSeekBarChangeListener(simpleSeekListener { progress, fromUser ->
             if (fromUser) applyZoomPreset(progress)
         })
+
+        binding.btnUltraWidePreset.setOnClickListener {
+            applyUltraWidePreset()
+        }
 
         binding.glCameraView.onCompareSplitDragged = { split ->
             colorGradeParams = colorGradeParams.copy(beforeAfterSplit = split)
@@ -925,6 +934,19 @@ class MainActivity : AppCompatActivity() {
             "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
+        val activeOpticalFactor = CameraZoomPresets.opticalFactor(lens)
+        val ultraWideSelected = lens != null && !lens.isFront &&
+            activeOpticalFactor <= 0.75f &&
+            kotlin.math.abs(m.zoomRatio - 0.6f) <= 0.06f
+        binding.btnUltraWidePreset.isSelected = ultraWideSelected
+        binding.btnUltraWidePreset.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (ultraWideSelected) R.color.sc_amber else R.color.sc_text_secondary
+            )
+        )
+        binding.btnUltraWidePreset.isEnabled =
+            settingsManager.state.value.stabilizationMode != StabilizationMode.HORIZON_LOCK
         if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
             val activeLensIsUltraWide = CameraZoomPresets.opticalFactor(lens) <= 0.75f
             val logicalCameraReachedWideZoom = m.zoomRatio <= 0.75f
@@ -1269,6 +1291,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyZoomPreset(index: Int) {
+        if (index == 0) {
+            applyUltraWidePreset()
+            return
+        }
         if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
             Toast.makeText(
                 this,
@@ -1322,6 +1348,56 @@ class MainActivity : AppCompatActivity() {
                 ).show()
             }
         }
+    }
+
+    private fun applyUltraWidePreset() {
+        if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+            Toast.makeText(
+                this,
+                "Horizon Lock keeps its selected camera source. Turn it off to change zoom.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val currentLens = cameraEngine.getActiveLens()
+        val currentZoom = manualControlsEngine.state.value.zoomRatio
+        val currentIsUltraWide = currentLens != null &&
+            !currentLens.isFront &&
+            CameraZoomPresets.opticalFactor(currentLens) <= 0.75f
+        val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+
+        if (isRecording) {
+            if (!currentIsUltraWide) {
+                Toast.makeText(
+                    this,
+                    "Stop recording before switching to the 0.6x ultra-wide camera.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val applied = cameraEngine.setZoomRatio(0.6f)
+            if (abs(applied - 0.6f) > 0.04f) {
+                Toast.makeText(
+                    this,
+                    "The active ultra-wide lens cannot reach exactly 0.6x.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        if (currentIsUltraWide && abs(currentZoom - 0.6f) <= 0.04f) return
+
+        // Pass the requested optical ratio into CameraEngine. It re-checks every
+        // CameraX route and binds the real ultra-wide lens rather than faking 0.6x
+        // with a clamped 1x main-camera feed.
+        cameraEngine.bindCamera(
+            this,
+            settingsManager.state.value,
+            targetCameraId = cameraEngine.activeCameraId.value,
+            initialLogicalZoomRatio = 0.6f
+        )
     }
 
     private fun buildLensButtons() {

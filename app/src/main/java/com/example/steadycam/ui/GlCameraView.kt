@@ -39,7 +39,9 @@ class GlCameraView @JvmOverloads constructor(
     private val tapDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
                 if (width > 0 && height > 0) {
                     val nx = (e.x / width.toFloat()).coerceIn(0f, 1f)
                     val ny = (e.y / height.toFloat()).coerceIn(0f, 1f)

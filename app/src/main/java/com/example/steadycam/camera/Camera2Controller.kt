@@ -310,28 +310,33 @@ class Camera2Controller(
                     )
                 }
 
-                // Autofocus or manual focus
+                // Keep the live AF mode within the modes advertised by this lens.
                 if (
                     state.isAutoFocus ||
                     lens?.supportsManualFocus != true
                 ) {
-                    val afMode =
-                        if (isVideoMode) {
-                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                        } else {
-                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                        }
-
-                    setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AF_MODE,
-                        afMode
-                    )
+                    val supportedAfModes = lens?.supportedAfModes.orEmpty()
+                    val preferredAfMode = if (isVideoMode) {
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                    } else {
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    }
+                    val autoAfMode = when {
+                        supportedAfModes.contains(preferredAfMode) -> preferredAfMode
+                        supportedAfModes.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) ->
+                            CameraMetadata.CONTROL_AF_MODE_AUTO
+                        supportedAfModes.contains(CameraMetadata.CONTROL_AF_MODE_EDOF) ->
+                            CameraMetadata.CONTROL_AF_MODE_EDOF
+                        else -> null
+                    }
+                    autoAfMode?.let {
+                        setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it)
+                    }
                 } else {
                     setCaptureRequestOption(
                         CaptureRequest.CONTROL_AF_MODE,
                         CameraMetadata.CONTROL_AF_MODE_OFF
                     )
-
                     setCaptureRequestOption(
                         CaptureRequest.LENS_FOCUS_DISTANCE,
                         state.manualFocusDiopters
