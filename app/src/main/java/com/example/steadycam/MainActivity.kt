@@ -996,6 +996,7 @@ class MainActivity : AppCompatActivity() {
             settingsManager = settingsManager,
             activeLens = cameraEngine.getActiveLens(),
             report = cameraEngine.capabilityReport.value,
+            actualPreviewResolution = cameraEngine.getBoundPreviewResolution(),
             onRebindRequested = {
                 cameraEngine.bindCamera(this, settingsManager.state.value)
                 updateActiveLensMeta()
