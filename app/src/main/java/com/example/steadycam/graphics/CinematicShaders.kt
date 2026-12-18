@@ -114,7 +114,9 @@ object CinematicShaders {
 
                     if (uNoiseReduction > 0.01) {
                         float diff = length(orig - blurred);
-                        float edgeWeight = smoothstep(0.18, 0.02, diff);
+                        // smoothstep requires edge0 < edge1. Protect strong edges
+                        // from denoising and blend only low-contrast noise toward blur.
+                        float edgeWeight = 1.0 - smoothstep(0.02, 0.18, diff);
                         color = mix(orig, blurred, uNoiseReduction * 0.75 * edgeWeight);
                     }
                     if (uSharpness > 0.01) {
