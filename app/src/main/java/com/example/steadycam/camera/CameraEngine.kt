@@ -286,8 +286,6 @@ class CameraEngine(
             lens.maximumResolutionPhotoSizes.any {
                 it.width.toLong() * it.height >= MIN_48MP_PIXELS
             }
-        maximumResolutionJpegAvailable = hasMaximumResolution48
-
         val cameraXSupportsRawJpeg = if (hasMaximumResolution48 && lens.supportsRawCapture) {
             runCatching {
                 val info = provider.getCameraInfo(selector)
@@ -298,11 +296,17 @@ class CameraEngine(
         } else {
             false
         }
+        // CameraX's regular ImageCapture JPEG selector reads the normal
+        // SCALER_STREAM_CONFIGURATION_MAP. The separate maximum-resolution
+        // pixel mode is only enabled here when CameraX also advertises the
+        // paired RAW+JPEG route that this app can actually capture and save.
+        // Never force SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION on a JPEG-only
+        // session that CameraX has not confirmed as compatible.
+        maximumResolutionJpegAvailable = hasMaximumResolution48 && cameraXSupportsRawJpeg
         fullSensorRawJpegAvailable = cameraXSupportsRawJpeg
         val useMaximumResolutionJpeg =
             usesMaximumResolutionJpeg(lens, settings) && maximumResolutionJpegAvailable
-        val useFullSensorRawJpeg =
-            useMaximumResolutionJpeg && lens.supportsRawCapture && fullSensorRawJpegAvailable
+        val useFullSensorRawJpeg = useMaximumResolutionJpeg
         fullSensorRawJpegCaptureEnabled = useFullSensorRawJpeg
 
         // ImageCapture is not needed while recording video. Keeping the
