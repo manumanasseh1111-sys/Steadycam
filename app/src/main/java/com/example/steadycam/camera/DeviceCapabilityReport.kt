@@ -25,6 +25,8 @@ data class CameraLensInfo(
     val aeCompensationStep: Rational,
     val supportedAwbModes: List<Int>,
     val supportedFpsRanges: List<Range<Int>>,
+    /** SurfaceTexture output sizes whose advertised AE ranges and stream timing allow 60 fps. */
+    val supported60FpsSizes: List<Size>,
     val supportedVideoSizes: List<Size>,
     val supportedPhotoSizes: List<Size>,
     val maxZoomRatio: Float,
