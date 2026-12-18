@@ -186,7 +186,9 @@ object CinematicShaders {
                 // remains at native scale; only the uncovered background is soft.
                 vec2 edgeDistance = min(vTexCoord, vec2(1.0) - vTexCoord);
                 float signedInsideDistance = min(edgeDistance.x, edgeDistance.y);
-                float foregroundWeight = smoothstep(0.0, 0.012, signedInsideDistance);
+                // Fully preserve valid source pixels at the frame boundary. Blend to
+                // the soft backdrop only after the transformed UV leaves the source.
+                float foregroundWeight = smoothstep(-0.012, 0.0, signedInsideDistance);
 
                 vec3 orig = sampleSource(vTexCoord);
                 // Avoid the nine-tap backdrop blur on pixels fully covered by
