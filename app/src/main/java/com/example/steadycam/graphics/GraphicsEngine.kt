@@ -2,6 +2,7 @@ package com.example.steadycam.graphics
 
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.opengl.Matrix
 import android.opengl.EGL14
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
@@ -64,6 +65,19 @@ class GraphicsEngine(
     private var cameraSurface: Surface? = null
 
     private var activeCameraSize = Size(1920, 1080)
+
+    // CameraX may attach extra crop/rotation/mirror metadata beyond the
+    // SurfaceTexture producer matrix. Keep that transform separate so the
+    // GL thread can compose it with each frame's current SurfaceTexture matrix.
+    @Volatile
+    private var activeCameraCropSize = Size(1920, 1080)
+
+    @Volatile
+    private var cameraXAdditionalTransform = FloatArray(16).apply {
+        Matrix.setIdentityM(this, 0)
+    }
+
+    private val combinedCameraTextureMatrix = FloatArray(16)
 
     private var programId = 0
 
@@ -151,8 +165,8 @@ class GraphicsEngine(
     // Returns [x, y, width, height] so the camera image fills the target
     // without stretching (center-crop).
     private fun coverViewport(viewW: Int, viewH: Int): IntArray {
-        val camW = activeCameraSize.width.coerceAtLeast(1)
-        val camH = activeCameraSize.height.coerceAtLeast(1)
+        val camW = activeCameraCropSize.width.coerceAtLeast(1)
+        val camH = activeCameraCropSize.height.coerceAtLeast(1)
 
         // Sensor buffers are landscape; with 90/270 rotation the visible
         // image is portrait, so swap width and height.
@@ -416,17 +430,38 @@ class GraphicsEngine(
             request.setTransformationInfoListener(
                 ContextCompat.getMainExecutor(context)
             ) { info ->
-                cameraRotationDegrees = info.rotationDegrees
-                val swapsAxes = info.rotationDegrees % 180 != 0
-                val orientedWidth = if (swapsAxes) size.height else size.width
-                val orientedHeight = if (swapsAxes) size.width else size.height
+                val rotationDegrees = ((info.rotationDegrees % 360) + 360) % 360
+                val cropRect = android.graphics.Rect(info.cropRect)
+                val cropWidth = cropRect.width().coerceAtLeast(1)
+                val cropHeight = cropRect.height().coerceAtLeast(1)
+
+                cameraRotationDegrees = rotationDegrees
+                activeCameraCropSize = Size(cropWidth, cropHeight)
+
+                val swapsAxes = rotationDegrees % 180 != 0
+                val orientedWidth = if (swapsAxes) cropHeight else cropWidth
+                val orientedHeight = if (swapsAxes) cropWidth else cropHeight
                 stabilizationEngine.aspectRatio =
                     orientedWidth.toFloat() / orientedHeight.coerceAtLeast(1)
 
+                // Match CameraX's own SurfaceOutputImpl calculation:
+                // the SurfaceTexture matrix is only part of the transform.
+                // Compose CameraX's remaining rotation, mirror and crop onto it.
+                cameraXAdditionalTransform =
+                    CameraXTextureTransform.buildAdditionalTransform(
+                        bufferSize = size,
+                        cropRect = cropRect,
+                        rotationDegrees = rotationDegrees,
+                        mirroring = info.isMirroring(),
+                        hasCameraTransform = info.hasCameraTransform(),
+                        sensorOrientationDegrees = sensorOrientationDeg,
+                        isFrontCamera = isFrontCamera
+                    )
+
                 Log.i(
                     TAG,
-                    "CameraX transform: rotation=${info.rotationDegrees}, " +
-                        "crop=${info.cropRect}, buffer=${size.width}x${size.height}, " +
+                    "CameraX transform: rotation=$rotationDegrees, " +
+                        "crop=$cropRect, buffer=${size.width}x${size.height}, " +
                         "hasCameraTransform=${info.hasCameraTransform()}, " +
                         "mirroring=${info.isMirroring()}, " +
                         "sensorOrientation=$sensorOrientationDeg, front=$isFrontCamera"
@@ -635,11 +670,20 @@ class GraphicsEngine(
 
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
+            Matrix.multiplyMM(
+                combinedCameraTextureMatrix,
+                0,
+                texMatrix,
+                0,
+                cameraXAdditionalTransform,
+                0
+            )
             if (!loggedFrameTransform) {
                 loggedFrameTransform = true
                 Log.i(
                     TAG,
                     "SurfaceTexture matrix=${texMatrix.joinToString(prefix = "[", postfix = "]") { "%.4f".format(java.util.Locale.US, it) }}, " +
+                        "CameraX crop size=${activeCameraCropSize.width}x${activeCameraCropSize.height}, " +
                         "camera=${activeCameraSize.width}x${activeCameraSize.height}, " +
                         "display=${displayWidth}x${displayHeight}, " +
                         "encoder=${encoderWidth}x${encoderHeight}"
@@ -780,7 +824,7 @@ class GraphicsEngine(
             uTexMatrixLoc,
             1,
             false,
-            texMatrix,
+            combinedCameraTextureMatrix,
             0
         )
 
