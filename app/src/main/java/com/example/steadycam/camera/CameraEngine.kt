@@ -154,6 +154,170 @@ class CameraEngine(
         return report
     }
 
+    /**
+     * CameraX exposes optical lens information independently from raw Camera2
+     * characteristics. Prefer its intrinsic zoom ratios when meaningful, and
+     * retain both standalone and logical/physical routes for an ultra-wide.
+     */
+    private fun enrichCapabilityReportFromCameraX(provider: ProcessCameraProvider) {
+        val report = _capabilityReport.value ?: return
+        val merged = report.lenses.toMutableList()
+        val cameraInfos = runCatching { provider.availableCameraInfos }
+            .getOrElse { error ->
+                Log.w(TAG, "Unable to enumerate CameraX cameras", error)
+                return
+            }
+
+        for (cameraInfo in cameraInfos) {
+            val isRear = runCatching {
+                cameraInfo.lensFacing == CameraSelector.LENS_FACING_BACK
+            }.getOrDefault(false)
+            if (!isRear) continue
+
+            val logicalId = runCatching { cameraInfo.cameraId }.getOrNull()
+                ?: continue
+            val baseIndex = merged.indexOfFirst {
+                it.cameraId == logicalId && it.physicalCameraId == null
+            }
+            if (baseIndex < 0) {
+                Log.w(TAG, "CameraX rear camera " + logicalId + " has no matching Camera2 capability entry")
+                continue
+            }
+
+            val base = merged[baseIndex]
+            val cameraXRatio = runCatching { cameraInfo.intrinsicZoomRatio }.getOrNull()
+            val usableCameraXRatio = cameraXRatio?.takeIf {
+                it.isFinite() && it in 0.1f..10f && kotlin.math.abs(it - 1f) > 0.02f
+            }
+            val baseRatio = usableCameraXRatio
+                ?: base.opticalZoomFactor
+                ?: CameraZoomPresets.opticalFactorFromLabel(base.label)
+            val baseLabel = when {
+                baseRatio < 0.85f -> String.format(
+                    java.util.Locale.US, "%.1fx Ultra-Wide (%s)", baseRatio, logicalId
+                )
+                baseRatio > 1.55f -> String.format(
+                    java.util.Locale.US, "%.1fx Tele (%s)", baseRatio, logicalId
+                )
+                base.label.contains("Wide", ignoreCase = true) -> base.label
+                else -> "Rear (" + logicalId + ")"
+            }
+            merged[baseIndex] = base.copy(
+                logicalCameraId = logicalId,
+                opticalZoomFactor = baseRatio,
+                label = baseLabel
+            )
+
+            val physicalInfos = runCatching { cameraInfo.physicalCameraInfos }
+                .getOrDefault(emptySet())
+            for (physicalInfo in physicalInfos) {
+                val physicalId = runCatching { physicalInfo.cameraId }.getOrNull()
+                    ?: continue
+                val physicalRatio = runCatching { physicalInfo.intrinsicZoomRatio }.getOrNull()
+                    ?: continue
+                if (!physicalRatio.isFinite() || physicalRatio !in 0.1f..0.85f) continue
+
+                val parent = merged.firstOrNull {
+                    it.cameraId == logicalId && it.physicalCameraId == null
+                } ?: continue
+                val selectionKey = logicalId + "@" + physicalId
+                val physicalLabel = String.format(
+                    java.util.Locale.US,
+                    "%.1fx Ultra-Wide (%s)",
+                    physicalRatio,
+                    physicalId
+                )
+                val physicalLens = parent.copy(
+                    cameraId = selectionKey,
+                    logicalCameraId = logicalId,
+                    physicalCameraId = physicalId,
+                    equivalentFocalLength35mm = parent.equivalentFocalLength35mm
+                        ?.let { it * physicalRatio / baseRatio.coerceAtLeast(0.1f) },
+                    opticalZoomFactor = physicalRatio,
+                    label = physicalLabel
+                )
+                val existingIndex = merged.indexOfFirst { it.cameraId == selectionKey }
+                if (existingIndex >= 0) merged[existingIndex] = physicalLens
+                else merged += physicalLens
+            }
+
+            val physicalIds = physicalInfos.mapNotNull { info ->
+                runCatching { info.cameraId }.getOrNull()
+            }
+            Log.i(
+                TAG,
+                "CameraX rear lens id=" + logicalId + " intrinsic=" + cameraXRatio +
+                    " physical=" + physicalIds
+            )
+        }
+
+        val finalLenses = merged.distinctBy { it.cameraId }
+        if (finalLenses != report.lenses) {
+            _capabilityReport.value = report.copy(lenses = finalLenses)
+            val rearSummary = finalLenses.filterNot { it.isFront }.joinToString {
+                it.cameraId + "=" + CameraZoomPresets.opticalFactor(it) + "x" +
+                    (it.physicalCameraId?.let { id -> " physical:" + id } ?: "")
+            }
+            Log.i(TAG, "CameraX lens map: " + rearSummary)
+        }
+    }
+
+    private fun cameraXSupportsLens(
+        provider: ProcessCameraProvider,
+        lens: CameraLensInfo
+    ): Boolean {
+        val parentInfo = runCatching {
+            provider.availableCameraInfos.firstOrNull { info ->
+                info.cameraId == lens.logicalCameraId &&
+                    info.lensFacing == CameraSelector.LENS_FACING_BACK
+            }
+        }.getOrNull() ?: return false
+
+        if (lens.physicalCameraId != null) {
+            val physicalIds = runCatching {
+                parentInfo.physicalCameraInfos.mapNotNull { info ->
+                    runCatching { info.cameraId }.getOrNull()
+                }.toSet()
+            }.getOrDefault(emptySet())
+            if (lens.physicalCameraId !in physicalIds) return false
+        }
+
+        return runCatching { provider.hasCamera(buildSelectorForLens(lens)) }
+            .getOrDefault(false)
+    }
+
+    private fun resolveCameraXLens(
+        provider: ProcessCameraProvider,
+        preferred: CameraLensInfo
+    ): CameraLensInfo? {
+        val reportLenses = _capabilityReport.value?.lenses.orEmpty()
+        val preferredFactor = CameraZoomPresets.opticalFactor(preferred)
+        val candidates = if (preferredFactor <= 0.8f) {
+            reportLenses.filter {
+                !it.isFront && CameraZoomPresets.opticalFactor(it) <= 0.8f
+            }
+        } else {
+            listOf(preferred)
+        }
+
+        val ordered = candidates.distinctBy { it.cameraId }.sortedWith(
+            compareBy<CameraLensInfo> { if (it.cameraId == preferred.cameraId) 0 else 1 }
+                .thenBy { kotlin.math.abs(CameraZoomPresets.opticalFactor(it) - preferredFactor) }
+        )
+        return ordered.firstOrNull { lens ->
+            val supported = cameraXSupportsLens(provider, lens)
+            Log.i(
+                TAG,
+                "CameraX route candidate id=" + lens.cameraId +
+                    ", logical=" + lens.logicalCameraId +
+                    ", physical=" + (lens.physicalCameraId ?: "none") +
+                    ", optical=" + CameraZoomPresets.opticalFactor(lens) +
+                    ", supported=" + supported
+            )
+            supported
+        }
+    }
+
     // FIX: also attach the provider to the already-bound Preview.
     fun setSurfaceProvider(provider: Preview.SurfaceProvider) {
         surfaceProvider = provider
@@ -221,6 +385,9 @@ class CameraEngine(
             return
         }
 
+        val previousActiveCameraId = _activeCameraId.value
+        val previousManualControls = manualControlsEngine.state.value
+
         _activeCameraId.value = chosenLens.cameraId
         Log.i(
             TAG,
@@ -240,14 +407,43 @@ class CameraEngine(
                 val provider = providerFuture.get()
                 cameraProvider = provider
 
-                bindUseCasesInternal(
-                    provider,
-                    lifecycleOwner,
-                    chosenLens,
-                    settings
-                )
+                // Refresh optical lens metadata from CameraX before binding. This
+                // catches both independently exposed ultra-wide cameras and
+                // physical members of a logical multi-camera.
+                enrichCapabilityReportFromCameraX(provider)
+                val resolvedLens = resolveCameraXLens(provider, chosenLens)
+                if (resolvedLens == null) {
+                    _activeCameraId.value = previousActiveCameraId
+                    manualControlsEngine.update { previousManualControls }
+                    _events.tryEmit(
+                        SteadyCamEvent.Error(
+                            "Ultra-Wide Camera Unavailable",
+                            "CameraX could not select the requested 0.6x lens. The previous camera remains active; no 1x fallback was reported as 0.6x.",
+                            false
+                        )
+                    )
+                } else {
+                    if (resolvedLens.cameraId != chosenLens.cameraId) {
+                        Log.w(
+                            TAG,
+                            "Using alternate CameraX ultra-wide route " + resolvedLens.cameraId +
+                                " instead of " + chosenLens.cameraId
+                        )
+                        _activeCameraId.value = resolvedLens.cameraId
+                        manualControlsEngine.onLensSelected(resolvedLens)
+                        val resolvedZoom = initialLogicalZoomRatio
+                            ?: CameraZoomPresets.opticalFactor(resolvedLens)
+                        manualControlsEngine.update { it.copy(zoomRatio = resolvedZoom) }
+                    }
 
-                rebindAttempts = 0
+                    bindUseCasesInternal(
+                        provider,
+                        lifecycleOwner,
+                        resolvedLens,
+                        settings
+                    )
+                    rebindAttempts = 0
+                }
             }.onFailure { err ->
                 Log.e(TAG, "Failed to obtain or bind CameraProvider", err)
 
