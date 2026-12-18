@@ -96,7 +96,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lutAdapter: LutAdapter
 
     private var activePanel = ActivePanel.NONE
-    private var lensBeforeHorizonLockId: String? = null
     private var colorGradeParams = ColorGradeParams()
     private var cameraStarted = false
     private var lastAutoEvMs = 0L
@@ -608,20 +607,12 @@ class MainActivity : AppCompatActivity() {
                     stabilizationEngine.mode = mode
                     settingsManager.update { it.copy(stabilizationMode = mode) }
 
-                    var lensChanged = false
-                    if (mode == StabilizationMode.HORIZON_LOCK &&
-                        previousMode != StabilizationMode.HORIZON_LOCK
-                    ) {
-                        lensChanged = switchToWidestRearLensForHorizonLock()
-                    } else if (
-                        previousMode == StabilizationMode.HORIZON_LOCK &&
-                        mode != StabilizationMode.HORIZON_LOCK
-                    ) {
-                        lensChanged = restoreLensAfterHorizonLock()
-                    }
-
+                    // Horizon Lock now stays at native 1.0x scale and fills
+                    // exposed corners from the same transformed frame. It no longer
+                    // needs to switch to an ultrawide lens, preserving the user's
+                    // selected camera and its optical image quality.
                     rebuildStabModeButtons()
-                    if (needsRebind && !lensChanged) {
+                    if (needsRebind) {
                         cameraEngine.bindCamera(this@MainActivity, settingsManager.state.value)
                         updateActiveLensMeta()
                     }
@@ -632,77 +623,6 @@ class MainActivity : AppCompatActivity() {
         // Refresh sensor/lens availability text as well as the selected chip.
         // This matters after the camera capability scan or a front/rear lens switch.
         renderSettingsUi(settingsManager.state.value)
-    }
-
-    /**
-     * Full 360-degree horizon lock needs a large safety crop. Following the
-     * HorizonCam reference implementation, prefer the widest rear lens so the
-     * crop removes less of the scene relative to the main camera.
-     */
-    private fun switchToWidestRearLensForHorizonLock(): Boolean {
-        val currentLens = cameraEngine.getActiveLens() ?: return false
-        val rearLenses = cameraEngine.capabilityReport.value
-            ?.lenses
-            .orEmpty()
-            .filter { !it.isFront && it.focalLengthsMm.isNotEmpty() }
-
-        if (rearLenses.isEmpty()) return false
-
-        val currentSettings = settingsManager.state.value
-        val candidates = if (currentSettings.targetFps == 60) {
-            val sixtyCapable = rearLenses.filter { lens ->
-                val resolved = cameraEngine.resolvePreviewOrRecordingSize(lens, currentSettings)
-                lens.supported60FpsSizes.any {
-                    it.width == resolved.width && it.height == resolved.height
-                }
-            }
-            sixtyCapable.ifEmpty { rearLenses }
-        } else {
-            rearLenses
-        }
-
-        val widestLens = candidates.minByOrNull {
-            it.focalLengthsMm.minOrNull() ?: Float.MAX_VALUE
-        } ?: return false
-
-        if (widestLens.cameraId == currentLens.cameraId) {
-            Toast.makeText(
-                this,
-                "Already using the widest available rear lens. The 360° safety crop is still required.",
-                Toast.LENGTH_LONG
-            ).show()
-            return false
-        }
-
-        lensBeforeHorizonLockId = currentLens.cameraId
-        cameraEngine.selectLens(
-            widestLens.cameraId,
-            this,
-            currentSettings
-        )
-        updateActiveLensMeta()
-
-        Toast.makeText(
-            this,
-            "Horizon Lock switched to ${widestLens.label} to reduce the 360° crop.",
-            Toast.LENGTH_LONG
-        ).show()
-        return true
-    }
-
-    private fun restoreLensAfterHorizonLock(): Boolean {
-        val restoreId = lensBeforeHorizonLockId ?: return false
-        lensBeforeHorizonLockId = null
-
-        if (cameraEngine.getActiveLens()?.cameraId == restoreId) return false
-
-        cameraEngine.selectLens(
-            restoreId,
-            this,
-            settingsManager.state.value
-        )
-        updateActiveLensMeta()
-        return true
     }
 
     private fun observeFlows() {
