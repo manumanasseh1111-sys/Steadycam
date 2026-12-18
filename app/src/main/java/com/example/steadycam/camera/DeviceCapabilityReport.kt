@@ -13,6 +13,8 @@ data class CameraLensInfo(
     val physicalCameraId: String? = null,
     /** Approximate 35mm-equivalent focal length, used to compare lenses with different sensor sizes. */
     val equivalentFocalLength35mm: Float? = null,
+    /** Optical-equivalent zoom relative to the main rear wide camera. */
+    val opticalZoomFactor: Float? = null,
     val label: String,
     val lensFacing: Int,
     val isFront: Boolean,
