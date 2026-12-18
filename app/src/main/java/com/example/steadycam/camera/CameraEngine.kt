@@ -894,7 +894,7 @@ class CameraEngine(
         }
 
         boundCamera = camera
-        directVideoCapture60Ready = videoCapture != null &&
+        directVideoCapture60Ready = directVideoCaptureUseCase != null &&
             selectedRange?.let { it.lower <= 60 && it.upper >= 60 } == true
 
         camera.cameraInfo.cameraState.observe(lifecycleOwner) { camState ->
