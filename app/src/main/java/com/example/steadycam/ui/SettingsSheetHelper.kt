@@ -163,14 +163,19 @@ object SettingsSheetHelper {
             val limits = rangeText.split('-').mapNotNull { it.toIntOrNull() }
             limits.size == 2 && limits[0] <= 60 && limits[1] >= 60
         }
+        val fixed60AeRange = activeLens?.supportedFpsRanges.orEmpty().any {
+            it.lower == 60 && it.upper == 60
+        }
         rb60.text = when {
-            can60AtCurrentResolution -> "60 FPS"
-            any60Fps -> "60 FPS (auto lower resolution)"
-            constrainedSessionHas60 -> "60 FPS (special session required)"
+            can60AtCurrentResolution && fixed60AeRange -> "60 FPS"
+            can60AtCurrentResolution -> "Up to 60 FPS (adaptive AE)"
+            any60Fps -> "Up to 60 FPS (lower resolution)"
+            constrainedSessionHas60 -> "60 FPS unavailable in standard mode"
             else -> "60 FPS (not exposed by Camera2)"
         }
-        // Constrained high-speed modes require a distinct Camera2 session, not
-        // a normal CameraX Preview session. Do not enable this until that path is bound.
+        // Constrained high-speed modes are a separate camera pipeline and are
+        // not a substitute for a normal 60 FPS stream. Only enable this option
+        // when the selected lens, preview surface, and encoder all agree.
         rb60.isEnabled = any60Fps
         if (current.targetFps == 60 && any60Fps) rb60.isChecked = true else rb30.isChecked = true
 
@@ -336,13 +341,17 @@ object SettingsSheetHelper {
                 appendLine("  RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
                 appendLine("  AF modes=${lens.supportedAfModes}, AE anti-banding=${lens.supportedAntibandingModes}")
                 appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
-                val has60AeRange = lens.supportedFpsRanges.any {
+                val hasFixed60AeRange = lens.supportedFpsRanges.any {
                     it.lower == 60 && it.upper == 60
                 }
+                val hasAny60AeRange = lens.supportedFpsRanges.any {
+                    it.lower <= 60 && it.upper >= 60
+                }
                 val fpsAvailabilityDetail = when {
-                    !has60AeRange -> "Camera2 does not expose a fixed 60-60 FPS AE range"
+                    !hasAny60AeRange -> "No normal-session AE FPS range includes 60"
                     lens.supported60FpsSizes.isEmpty() -> "No CameraX PRIVATE stream passed 60 FPS frame-duration checks"
-                    else -> "Available on the stream sizes listed below"
+                    hasFixed60AeRange -> "Fixed 60-60 AE range is available"
+                    else -> "Adaptive AE range includes 60; the camera may step down in low light"
                 }
                 appendLine("  60 FPS status: $fpsAvailabilityDetail")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
