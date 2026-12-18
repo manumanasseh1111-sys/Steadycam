@@ -873,15 +873,24 @@ class MainActivity : AppCompatActivity() {
         val settings = settingsManager.state.value
         if (settings.captureMode == CaptureMode.PHOTO) {
             val capture = cameraEngine.imageCapture ?: return
-            val activeLut = lutManager.getLutById(settings.selectedLutId)
-            val isFront = cameraEngine.getActiveLens()?.isFront == true
-            Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
             val is48MpCapture = settings.photoResolution == PhotoResolutionOption.MP_48
+            val isFront = cameraEngine.getActiveLens()?.isFront == true
+            val activeLut = if (is48MpCapture) null else lutManager.getLutById(settings.selectedLutId)
             val runAiEnhancement = settings.aiPhotoEnhanceEnabled && !is48MpCapture
-            if (is48MpCapture && settings.aiPhotoEnhanceEnabled) {
+            val captureColorParams = if (is48MpCapture) {
+                // A 48 MP JPEG is already the full-resolution camera output. Running
+                // the current bitmap grading pipeline would downscale it to 4096px.
+                // Preserve the 48 MP original and keep all post-processing off here.
+                ColorGradeParams(sharpness = 0f, noiseReduction = 0f)
+            } else {
+                colorGradeParams.copy(beforeAfterCompare = false)
+            }
+
+            Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
+            if (is48MpCapture) {
                 Toast.makeText(
                     this,
-                    "48 MP original capture: AI processing is paused to preserve memory and full resolution.",
+                    "48 MP mode saves the untouched full-resolution original; LUT and AI processing are skipped.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -889,7 +898,7 @@ class MainActivity : AppCompatActivity() {
                 imageCapture = capture,
                 executor = cameraEngine.captureExecutor,
                 activeLut = activeLut,
-                colorParams = colorGradeParams.copy(beforeAfterCompare = false),
+                colorParams = captureColorParams,
                 aiEnhanceEnabled = runAiEnhancement,
                 isFrontCamera = isFront
             ) { result ->
