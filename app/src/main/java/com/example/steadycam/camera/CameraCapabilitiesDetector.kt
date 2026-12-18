@@ -374,11 +374,9 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 }.getOrNull()
 
                 if (physicalLens != null) {
-                    // Remove the raw cameraIdList entry, if present. It is not a
-                    // reliable way to target a member of the logical camera.
-                    result.removeAll {
-                        it.cameraId == physicalId && it.physicalCameraId == null
-                    }
+                    // Keep both routes: some CameraX implementations expose this
+                    // module as an independently selectable camera, while others
+                    // require selecting it through its logical parent.
                     result.removeAll { it.cameraId == physicalLens.cameraId }
                     result += physicalLens
                 }
