@@ -595,8 +595,14 @@ class MainActivity : AppCompatActivity() {
                     val previousMode = settingsManager.state.value.stabilizationMode
                     if (mode == previousMode) return@setOnClickListener
 
-                    val needsRebind = (mode == StabilizationMode.HARDWARE_ONLY) !=
-                        (previousMode == StabilizationMode.HARDWARE_ONLY)
+                    // Camera2 configures OIS when the use case is bound for every
+                    // non-OFF mode, and adds device EIS only in HARDWARE_ONLY.
+                    // Rebind whenever either request setting changes.
+                    val needsRebind =
+                        (mode == StabilizationMode.OFF) !=
+                            (previousMode == StabilizationMode.OFF) ||
+                        (mode == StabilizationMode.HARDWARE_ONLY) !=
+                            (previousMode == StabilizationMode.HARDWARE_ONLY)
 
                     stabilizationEngine.mode = mode
                     settingsManager.update { it.copy(stabilizationMode = mode) }
