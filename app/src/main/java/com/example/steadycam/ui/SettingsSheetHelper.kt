@@ -84,9 +84,16 @@ object SettingsSheetHelper {
         val rb1080 = view.findViewById<RadioButton>(R.id.rb1080p)
         val rb720 = view.findViewById<RadioButton>(R.id.rb720p)
 
-        val can4k = activeLens?.supports4k == true &&
-            (report?.encoder?.avcSupports4k30 == true || report?.encoder?.hevcSupports4k60 == true)
-        rb4k.text = if (can4k) "4K UHD" else "4K (Fallback)"
+        val encoderCan4k = if (current.useHevc) {
+            report?.encoder?.hevcSupports4k60 == true
+        } else if (current.targetFps >= 60) {
+            report?.encoder?.avcSupports4k60 == true
+        } else {
+            report?.encoder?.avcSupports4k30 == true
+        }
+        val can4k = activeLens?.supports4k == true && encoderCan4k
+        rb4k.text = if (can4k) "4K UHD" else "4K (Unavailable)"
+        rb4k.isEnabled = can4k
 
         when (current.resolution) {
             VideoResolutionOption.UHD_4K -> rb4k.isChecked = true
@@ -97,7 +104,19 @@ object SettingsSheetHelper {
         val rgFps = view.findViewById<RadioGroup>(R.id.rgFps)
         val rb30 = view.findViewById<RadioButton>(R.id.rb30fps)
         val rb60 = view.findViewById<RadioButton>(R.id.rb60fps)
-        val sixtyFpsSizes = activeLens?.supported60FpsSizes.orEmpty()
+        val sixtyFpsSizes = activeLens?.supported60FpsSizes.orEmpty().filter { size ->
+            val is4k = maxOf(size.width, size.height) >= 3840 &&
+                minOf(size.width, size.height) >= 2160
+            if (current.useHevc) {
+                if (is4k) report?.encoder?.hevcSupports4k60 == true
+                else report?.encoder?.hevcSupports1080p60 == true ||
+                    report?.encoder?.hevcSupports4k60 == true
+            } else {
+                if (is4k) report?.encoder?.avcSupports4k60 == true
+                else report?.encoder?.avcSupports1080p60 == true ||
+                    report?.encoder?.avcSupports4k60 == true
+            }
+        }
         val any60Fps = sixtyFpsSizes.isNotEmpty()
         val selectedResolution = current.resolution
         val requestedSize = Size(selectedResolution.width, selectedResolution.height)
@@ -269,7 +288,8 @@ object SettingsSheetHelper {
             appendLine("Device: ${report.deviceModel}")
             appendLine("SoC: ${report.hardwareSoC} | RAM: ${report.totalRamMb} MB | GLES ${report.glEsVersion}")
             appendLine("Sensors: Gyro=${report.sensors.hasGyroscope}, Accel=${report.sensors.hasAccelerometer}")
-            appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, HEVC 4K60=${report.encoder.hevcSupports4k60}")
+            appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, 1080p60=${report.encoder.avcSupports1080p60}")
+            appendLine("          HEVC 4K60=${report.encoder.hevcSupports4k60}, 1080p60=${report.encoder.hevcSupports1080p60}")
             appendLine("Negotiated CameraX preview stream=${actualPreviewResolution?.let { "${it.width}x${it.height}" } ?: "not bound"}")
             if (lens != null) {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
