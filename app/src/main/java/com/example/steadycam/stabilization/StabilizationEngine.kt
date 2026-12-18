@@ -339,7 +339,7 @@ class StabilizationEngine(
         // instead of using the large diagonal-safe digital crop that degraded
         // detail and field of view. Other EIS modes retain their edge-safe crop.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            1f
+            HORIZON_LOCK_NATIVE_SCALE
         } else {
             computeCropScaleForTransform(
                 rotationRad = corrRollRad,
@@ -369,6 +369,10 @@ class StabilizationEngine(
     }
 
     companion object {
+        // Horizon Lock uses native 1.0x framing. Its shader edge-fill path, not
+        // a diagonal safety crop, handles the corners exposed by a full rotation.
+        const val HORIZON_LOCK_NATIVE_SCALE = 1f
+
         /**
          * Circular low-pass for horizon roll. The shortest angular path is used
          * so crossing the -180/180 degree boundary never triggers a full spin.
@@ -445,36 +449,6 @@ class StabilizationEngine(
             ).toFloat().coerceIn(0f, 1f)
             val delta = HorizonLockEngine.normalizeAngleRad(targetRoll - currentRoll)
             return HorizonLockEngine.normalizeAngleRad(currentRoll + delta * alpha)
-        }
-
-        /**
-         * Computes a fixed crop for every possible 360-degree horizon-lock angle.
-         * This is the analytical worst-case rectangle fit, equivalent to reserving
-         * the frame's full diagonal, with extra room for the maximum EIS translation.
-         */
-        fun computeCropScaleForFullHorizonLock(
-            maxShiftUv: Float,
-            aspectRatio: Float
-        ): Float {
-            val aspect = aspectRatio.coerceIn(0.25f, 4f)
-            val aspectScaleX = if (aspect >= 1f) aspect else 1f
-            val aspectScaleY = if (aspect >= 1f) 1f else 1f / aspect
-            val shift = abs(maxShiftUv)
-
-            val availableX = (1f - 2f * shift / aspectScaleX).coerceAtLeast(0.05f)
-            val availableY = (1f - 2f * shift / aspectScaleY).coerceAtLeast(0.05f)
-
-            val worstRotationX = kotlin.math.sqrt(
-                1f + (aspectScaleY / aspectScaleX) * (aspectScaleY / aspectScaleX)
-            )
-            val worstRotationY = kotlin.math.sqrt(
-                1f + (aspectScaleX / aspectScaleY) * (aspectScaleX / aspectScaleY)
-            )
-
-            return max(
-                1f,
-                max(worstRotationX / availableX, worstRotationY / availableY)
-            ).coerceAtMost(2.5f)
         }
 
         /**
