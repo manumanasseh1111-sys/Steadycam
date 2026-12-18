@@ -55,6 +55,8 @@ class StabilizationEngine(
     private var filteredHorizonLevelRoll = 0f
     private var hasFilteredHorizonLevelRoll = false
     private var filteredHorizonLockRoll = 0f
+    private var previousHorizonLockTargetRoll = 0f
+    private var filteredHorizonLockRollRate = 0f
     private var hasFilteredHorizonLockRoll = false
 
     // Sensor lifecycle callbacks and the GL renderer run on different threads.
@@ -100,6 +102,8 @@ class StabilizationEngine(
         filteredHorizonLevelRoll = 0f
         hasFilteredHorizonLevelRoll = false
         filteredHorizonLockRoll = 0f
+        previousHorizonLockTargetRoll = 0f
+        filteredHorizonLockRollRate = 0f
         hasFilteredHorizonLockRoll = false
         horizonLockEngine.reset()
     }
@@ -208,14 +212,20 @@ class StabilizationEngine(
         val horizonLockRollRad = if (activeMode == StabilizationMode.HORIZON_LOCK) {
             if (!hasFilteredHorizonLockRoll) {
                 filteredHorizonLockRoll = worldRollRad
+                previousHorizonLockTargetRoll = worldRollRad
+                filteredHorizonLockRollRate = 0f
                 hasFilteredHorizonLockRoll = true
             } else {
-                filteredHorizonLockRoll = smoothHorizonLevelRoll(
+                val filtered = smoothAdaptiveHorizonLockRoll(
                     currentRoll = filteredHorizonLockRoll,
+                    previousTargetRoll = previousHorizonLockTargetRoll,
+                    filteredRateRadPerSec = filteredHorizonLockRollRate,
                     targetRoll = worldRollRad,
-                    dtSeconds = dtTotalSec,
-                    timeConstantSeconds = 0.11f
+                    dtSeconds = dtTotalSec
                 )
+                filteredHorizonLockRoll = filtered.first
+                filteredHorizonLockRollRate = filtered.second
+                previousHorizonLockTargetRoll = worldRollRad
             }
             filteredHorizonLockRoll
         } else {
@@ -369,20 +379,46 @@ class StabilizationEngine(
     }
 
     companion object {
-        // Horizon Lock uses native 1.0x framing. Its shader edge-fill path, not
-        // a diagonal safety crop, handles the corners exposed by a full rotation.
+        // Horizon Lock preserves native 1.0x framing. Uncaptured corners are
+        // masked by the shader rather than filled with reflected/duplicated pixels.
         const val HORIZON_LOCK_NATIVE_SCALE = 1f
 
-        /** Mirrors a normalized texture coordinate into [0, 1] for edge extension. */
-        fun mirrorExtendTextureCoordinate(coordinate: Float): Float {
-            val repeated = ((coordinate % 2f) + 2f) % 2f
-            return if (repeated <= 1f) repeated else 2f - repeated
+        /**
+         * Adaptive one-euro filter for absolute horizon roll. Low movement keeps a
+         * stable horizon; fast deliberate movement raises the cutoff to reduce lag.
+         * Both derivative and value filters use shortest-path angular differences.
+         */
+        fun smoothAdaptiveHorizonLockRoll(
+            currentRoll: Float,
+            previousTargetRoll: Float,
+            filteredRateRadPerSec: Float,
+            targetRoll: Float,
+            dtSeconds: Float
+        ): Pair<Float, Float> {
+            val dt = dtSeconds.coerceIn(0f, 0.1f)
+            if (dt <= 0f) return currentRoll to filteredRateRadPerSec
+
+            val targetDelta = HorizonLockEngine.normalizeAngleRad(targetRoll - previousTargetRoll)
+            val measuredRate = targetDelta / dt
+            val derivativeAlpha = oneEuroAlpha(dt, 1.0f)
+            val filteredRate = filteredRateRadPerSec +
+                (measuredRate - filteredRateRadPerSec) * derivativeAlpha
+
+            val adaptiveCutoffHz = (1.1f + 0.22f * abs(filteredRate)).coerceIn(1.1f, 4.0f)
+            val valueAlpha = oneEuroAlpha(dt, adaptiveCutoffHz)
+            val valueDelta = HorizonLockEngine.normalizeAngleRad(targetRoll - currentRoll)
+            val filteredValue = HorizonLockEngine.normalizeAngleRad(
+                currentRoll + valueDelta * valueAlpha
+            )
+            return filteredValue to filteredRate
         }
 
-        /**
-         * Circular low-pass for horizon roll. The shortest angular path is used
-         * so crossing the -180/180 degree boundary never triggers a full spin.
-         */
+        private fun oneEuroAlpha(dtSeconds: Float, cutoffHz: Float): Float {
+            val safeCutoff = cutoffHz.coerceAtLeast(0.01f)
+            val tau = 1.0f / (2.0f * Math.PI.toFloat() * safeCutoff)
+            return dtSeconds / (dtSeconds + tau)
+        }
+
         /**
          * Maps device-frame yaw/pitch deltas into the displayed camera-image
          * axes. The texture matrix maps display UVs to source-camera UVs, so

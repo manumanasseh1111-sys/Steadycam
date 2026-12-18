@@ -1,5 +1,6 @@
 package com.example.steadycam.stabilization
 
+import com.example.steadycam.graphics.CinematicShaders
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,18 +69,11 @@ class StabilizationMathTest {
     }
 
     @Test
-    fun horizonLockMirrorExtensionKeepsEverySampleInsideTheSameSourceImage() {
-        val samples = listOf(-2.1f, -1.5f, -1.0f, -0.5f, -0.1f, 0f, 0.5f, 1f, 1.1f, 1.5f, 2f, 2.5f, 3.1f)
-        samples.forEach { coordinate ->
-            val mirrored = StabilizationEngine.mirrorExtendTextureCoordinate(coordinate)
-            assertTrue(
-                "Mirrored texture coordinate must stay within the captured frame: $coordinate -> $mirrored",
-                mirrored in 0f..1f
-            )
-        }
-        assertEquals(0.1f, StabilizationEngine.mirrorExtendTextureCoordinate(-0.1f), 0.0001f)
-        assertEquals(0.9f, StabilizationEngine.mirrorExtendTextureCoordinate(1.1f), 0.0001f)
-        assertEquals(1f, StabilizationEngine.mirrorExtendTextureCoordinate(1f), 0f)
+    fun horizonLockShaderDoesNotMirrorOrDuplicateUncapturedCorners() {
+        assertTrue(CinematicShaders.FRAGMENT_OES.contains("isInsideSourceFrame(vTexCoord)"))
+        assertTrue(CinematicShaders.FRAGMENT_OES.contains("fragColor = vec4(0.0, 0.0, 0.0, 1.0)"))
+        assertTrue(CinematicShaders.FRAGMENT_2D_AI.contains("isInsideSourceFrame(vTexCoord)"))
+        org.junit.Assert.assertFalse(CinematicShaders.FRAGMENT_OES.contains("mirrorExtendUv"))
     }
 
     @Test
@@ -125,6 +119,48 @@ class StabilizationMathTest {
             -1f,
             HorizonLockEngine.cameraImageRollSign(true, frontUnmirroredSt),
             0f
+        )
+    }
+
+    @Test
+    fun adaptiveHorizonFilterRespondsMoreQuicklyDuringFastRollMotion() {
+        val target = 0.4f
+        val slow = StabilizationEngine.smoothAdaptiveHorizonLockRoll(
+            currentRoll = 0f,
+            previousTargetRoll = 0f,
+            filteredRateRadPerSec = 0f,
+            targetRoll = target,
+            dtSeconds = 1f / 30f
+        )
+        val fast = StabilizationEngine.smoothAdaptiveHorizonLockRoll(
+            currentRoll = 0f,
+            previousTargetRoll = -0.2f,
+            filteredRateRadPerSec = 3f,
+            targetRoll = target,
+            dtSeconds = 1f / 30f
+        )
+
+        assertTrue(
+            "Adaptive filter should follow fast deliberate movement more closely",
+            kotlin.math.abs(fast.first) > kotlin.math.abs(slow.first)
+        )
+    }
+
+    @Test
+    fun adaptiveHorizonFilterUsesShortestPathAcrossAngleWrap() {
+        val current = Math.toRadians(179.0).toFloat()
+        val target = Math.toRadians(-179.0).toFloat()
+        val filtered = StabilizationEngine.smoothAdaptiveHorizonLockRoll(
+            currentRoll = current,
+            previousTargetRoll = current,
+            filteredRateRadPerSec = 0f,
+            targetRoll = target,
+            dtSeconds = 1f / 30f
+        )
+
+        assertTrue(
+            "Adaptive horizon filter must cross the +/-180 boundary by the short route",
+            kotlin.math.abs(filtered.first) > Math.toRadians(170.0).toFloat()
         )
     }
 

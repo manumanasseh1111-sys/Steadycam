@@ -817,7 +817,7 @@ class MainActivity : AppCompatActivity() {
             append("\nSensors: ${stabilizationSensorSummary()}")
             if (unavailableReason != null) append("\nUnavailable: $unavailableReason")
             if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
-                append("\nUses one native 1.0x image. Only unavailable outer corners are mirror-extended from that same frame; no second frame or digital zoom is added.")
+                append("\nUses one native 1.0x image. Uncaptured outer corners stay black; no mirrored duplicate, second layer or digital zoom is added.")
             }
         }
         performanceManager.setProfile(s.performanceProfile)
