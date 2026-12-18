@@ -276,6 +276,7 @@ object SettingsSheetHelper {
                 appendLine("  60 FPS status: $fpsAvailabilityDetail")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
                 appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
+                appendLine("  Constrained high-speed modes=${lens.constrainedHighSpeedVideoModes.joinToString()}")
                 appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
                     val mp = size.width.toLong() * size.height / 1_000_000.0
                     String.format(java.util.Locale.US, "%.1fMP(%dx%d)", mp, size.width, size.height)
