@@ -99,17 +99,22 @@ class CameraEngine(
     private var rebindAttempts = 0
 
     @Volatile
+    private var fullSensorRawJpegAvailable = false
+
+    @Volatile
     private var fullSensorRawJpegCaptureEnabled = false
 
-    fun isFullSensorRawJpegCaptureEnabled(): Boolean =
-        fullSensorRawJpegCaptureEnabled
+    fun isFullSensorRawJpegAvailable(): Boolean = fullSensorRawJpegAvailable
+
+    fun isFullSensorRawJpegCaptureEnabled(): Boolean = fullSensorRawJpegCaptureEnabled
 
     fun usesFullSensorRawJpeg(lens: CameraLensInfo?, settings: CameraSettingsState): Boolean {
+        val activeLens = lens ?: return false
         if (settings.captureMode != CaptureMode.PHOTO ||
             settings.photoResolution != com.example.steadycam.core.PhotoResolutionOption.MP_48
         ) return false
-        if (lens?.isFront != false || !lens.supportsRawCapture) return false
-        return lens.maximumResolutionPhotoSizes.any {
+        if (activeLens.isFront || !activeLens.supportsRawCapture) return false
+        return activeLens.maximumResolutionPhotoSizes.any {
             it.width.toLong() * it.height >= 40_000_000L
         }
     }
@@ -274,8 +279,12 @@ class CameraEngine(
         // Some devices expose full sensor resolution only through the separate
         // maximum-resolution pixel mode and CameraX's paired RAW+JPEG output.
         // Confirm CameraX advertises RAW+JPEG for this exact camera before binding it.
-        val fullSensorRawJpegRequested = usesFullSensorRawJpeg(lens, settings)
-        val cameraXSupportsRawJpeg = if (fullSensorRawJpegRequested) {
+        val hasMaximumResolution48 = !lens.isFront &&
+            lens.supportsRawCapture &&
+            lens.maximumResolutionPhotoSizes.any {
+                it.width.toLong() * it.height >= 40_000_000L
+            }
+        val cameraXSupportsRawJpeg = if (hasMaximumResolution48) {
             runCatching {
                 val info = provider.getCameraInfo(selector)
                 ImageCapture.getImageCaptureCapabilities(info)
@@ -285,7 +294,9 @@ class CameraEngine(
         } else {
             false
         }
-        val useFullSensorRawJpeg = fullSensorRawJpegRequested && cameraXSupportsRawJpeg
+        fullSensorRawJpegAvailable = hasMaximumResolution48 && cameraXSupportsRawJpeg
+        val useFullSensorRawJpeg =
+            usesFullSensorRawJpeg(lens, settings) && fullSensorRawJpegAvailable
         fullSensorRawJpegCaptureEnabled = useFullSensorRawJpeg
 
         // ImageCapture is not needed while recording video. Keeping the
