@@ -106,12 +106,23 @@ object SettingsSheetHelper {
             else ->
                 report?.encoder?.avcSupports4k30 == true
         }
-        val can4k = activeLens?.supports4k == true && encoderCan4k
-        rb4k.text = if (can4k) "4K UHD" else "4K (Unavailable)"
+        val cameraCan4kAtSelectedFps = if (current.targetFps >= 60) {
+            activeLens?.supports4k60Fps == true
+        } else {
+            activeLens?.supports4k == true
+        }
+        val can4k = cameraCan4kAtSelectedFps && encoderCan4k
+        rb4k.text = when {
+            can4k -> "4K UHD"
+            current.targetFps >= 60 -> "4K (60 FPS unavailable)"
+            else -> "4K (Unavailable)"
+        }
         rb4k.isEnabled = can4k
 
         when (current.resolution) {
-            VideoResolutionOption.UHD_4K -> rb4k.isChecked = true
+            VideoResolutionOption.UHD_4K -> {
+                if (can4k) rb4k.isChecked = true else rb1080.isChecked = true
+            }
             VideoResolutionOption.FHD_1080P -> rb1080.isChecked = true
             VideoResolutionOption.HD_720P -> rb720.isChecked = true
         }
