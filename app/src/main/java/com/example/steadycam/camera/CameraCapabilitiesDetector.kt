@@ -143,19 +143,19 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 // SurfaceTexture. MediaRecorder-only sizes cannot be used by this GL path.
                 val videoSizes = surfaceTextureSizes.distinct()
 
-                // Do not treat a global AE 60-fps range as proof that every
-                // SurfaceTexture resolution can sustain 60 fps. Check the
-                // actual PRIVATE/SurfaceTexture stream's minimum frame duration.
-                // A variable 30-60 range only allows up to 60; AE may still
-                // choose 30 in low light. Advertise guaranteed 60 only when the
-                // camera exposes a fixed 60-60 range.
+                // A normal Camera2 capture session may advertise either a fixed
+                // 60-60 FPS range or an adaptive range such as 30-60 FPS. The latter
+                // can reach 60 FPS in adequate light, but AE may reduce the rate in
+                // dim scenes. CameraX SessionConfig performs the final exact
+                // use-case-combination check before the session is bound.
                 val has60FpsAeRange = fpsRanges.any {
-                    it.lower == 60 && it.upper == 60
+                    it.lower <= 60 && it.upper >= 60
                 }
-                // 60 FPS is enabled only for PRIVATE/SurfaceTexture outputs,
-                // because that is the actual source surface used by SteadyCam's
-                // CameraX -> OpenGL -> encoder pipeline. MediaRecorder-only sizes
-                // must not be mistaken for compatible CameraX preview streams.
+                // Only PRIVATE/SurfaceTexture sizes belong to SteadyCam's
+                // CameraX -> OpenGL -> MediaCodec path. Keep stream sizes whose
+                // minimum frame duration is compatible with 60 FPS. A zero duration
+                // is vendor-reported as unknown on some HALs; retain it here and
+                // let CameraX's per-SessionConfig query make the final decision.
                 val supported60FpsSizes = if (
                     has60FpsAeRange && map != null && surfaceTextureSizes.isNotEmpty()
                 ) {
@@ -163,9 +163,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                         val minFrameDurationNs = runCatching {
                             map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
                         }.getOrDefault(Long.MAX_VALUE)
-                        // A zero/unknown duration is not proof of 60 fps.
-                        // Allow a small rounding tolerance around 16.67 ms.
-                        minFrameDurationNs > 0L && minFrameDurationNs <= 16_700_000L
+                        minFrameDurationNs == 0L || minFrameDurationNs <= 16_700_000L
                     }
                 } else {
                     emptyList()
