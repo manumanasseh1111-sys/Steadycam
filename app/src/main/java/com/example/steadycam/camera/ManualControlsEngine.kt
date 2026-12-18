@@ -5,6 +5,7 @@ import com.example.steadycam.core.WhiteBalancePreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -34,6 +35,38 @@ data class ManualControlsState(
     val flashMode: Int = 2, // ImageCapture.FLASH_MODE_OFF = 2
     val telemetry: LiveCameraTelemetry = LiveCameraTelemetry()
 )
+
+/**
+ * Visible zoom presets use optical-equivalent magnification. When the device
+ * exposes separate wide / ultra-wide / tele cameras, their focal factor is
+ * combined with the active CameraX digital zoom ratio.
+ */
+object CameraZoomPresets {
+    val ratios: List<Float> = listOf(0.6f, 1.0f, 1.5f, 2.0f, 2.5f)
+
+    fun presetAt(index: Int): Float = ratios[index.coerceIn(ratios.indices)]
+
+    fun nearestIndex(ratio: Float): Int =
+        ratios.indices.minByOrNull { abs(ratios[it] - ratio) } ?: 1
+
+    fun opticalFactor(lens: CameraLensInfo?): Float =
+        opticalFactorFromLabel(lens?.label.orEmpty())
+
+    fun opticalFactorFromLabel(label: String): Float {
+        val match = Regex("""(?i)(\\d+(?:\\.\\d+)?)x""").find(label) ?: return 1f
+        return match.groupValues[1].toFloatOrNull()
+            ?.takeIf { it.isFinite() && it > 0f }
+            ?: 1f
+    }
+
+    fun bestLensForPreset(lenses: List<CameraLensInfo>, requestedRatio: Float): CameraLensInfo? {
+        val rear = lenses.filterNot { it.isFront }
+        return rear
+            .filter { opticalFactor(it) <= requestedRatio + 0.01f }
+            .maxByOrNull { opticalFactor(it) }
+            ?: rear.minByOrNull { abs(opticalFactor(it) - requestedRatio) }
+    }
+}
 
 /**
  * Manages manual photography/cinematography controls and validates all parameters
@@ -94,7 +127,7 @@ class ManualControlsEngine {
                     0f,
                     lens.minFocusDistanceDiopters.coerceAtLeast(0f)
                 ),
-                zoomRatio = next.zoomRatio.coerceIn(1f, lens.maxZoomRatio.coerceAtLeast(1f))
+                zoomRatio = next.zoomRatio.coerceIn(0.1f, (lens.maxZoomRatio * CameraZoomPresets.opticalFactor(lens)).coerceAtLeast(1f))
             )
         } else next
         _state.value = clamped
