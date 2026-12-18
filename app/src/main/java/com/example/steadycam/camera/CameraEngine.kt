@@ -252,7 +252,17 @@ class CameraEngine(
         }
 
         val finalLenses = merged.distinctBy { it.cameraId }
-        if (finalLenses != report.lenses) {
+        val oldById = report.lenses.associateBy { it.cameraId }
+        val lensMapChanged = finalLenses.size != report.lenses.size ||
+            finalLenses.any { lens ->
+                val old = oldById[lens.cameraId]
+                old == null ||
+                    old.logicalCameraId != lens.logicalCameraId ||
+                    old.physicalCameraId != lens.physicalCameraId ||
+                    old.opticalZoomFactor != lens.opticalZoomFactor ||
+                    old.label != lens.label
+            }
+        if (lensMapChanged) {
             _capabilityReport.value = report.copy(lenses = finalLenses)
             val rearSummary = finalLenses.filterNot { it.isFront }.joinToString {
                 it.cameraId + "=" + CameraZoomPresets.opticalFactor(it) + "x" +
@@ -288,11 +298,16 @@ class CameraEngine(
 
     private fun resolveCameraXLens(
         provider: ProcessCameraProvider,
-        preferred: CameraLensInfo
+        preferred: CameraLensInfo,
+        requestedLogicalZoomRatio: Float?
     ): CameraLensInfo? {
         val reportLenses = _capabilityReport.value?.lenses.orEmpty()
-        val preferredFactor = CameraZoomPresets.opticalFactor(preferred)
-        val candidates = if (preferredFactor <= 0.8f) {
+        val requestedWideFactor = requestedLogicalZoomRatio
+            ?.takeIf { it.isFinite() && it in 0.1f..0.8f }
+        val preferredFactor = requestedWideFactor
+            ?: CameraZoomPresets.opticalFactor(preferred)
+        val needsUltraWide = preferredFactor <= 0.8f
+        val candidates = if (needsUltraWide) {
             reportLenses.filter {
                 !it.isFront && CameraZoomPresets.opticalFactor(it) <= 0.8f
             }
@@ -411,7 +426,11 @@ class CameraEngine(
                 // catches both independently exposed ultra-wide cameras and
                 // physical members of a logical multi-camera.
                 enrichCapabilityReportFromCameraX(provider)
-                val resolvedLens = resolveCameraXLens(provider, chosenLens)
+                val resolvedLens = resolveCameraXLens(
+                    provider,
+                    chosenLens,
+                    initialLogicalZoomRatio
+                )
                 if (resolvedLens == null) {
                     _activeCameraId.value = previousActiveCameraId
                     manualControlsEngine.update { previousManualControls }
