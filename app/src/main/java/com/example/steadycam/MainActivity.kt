@@ -979,10 +979,33 @@ class MainActivity : AppCompatActivity() {
         val encH = minOf(size.width, size.height)
         val orientationHint = if (portraitOutput) 90 else 0
 
+        // The selected setting is only a request. Encode at 60 only when the
+        // actual bound CameraX session reports a range that includes 60 FPS.
+        // This prevents the app from writing a 60-FPS MP4 by duplicating 30-FPS
+        // camera frames after CameraX has negotiated a lower session rate.
+        val negotiatedFpsRange = cameraEngine.getNegotiatedFrameRateRange()
+        val recordingFps = if (s.targetFps >= 60) {
+            if (negotiatedFpsRange != null &&
+                negotiatedFpsRange.lower <= 60 &&
+                negotiatedFpsRange.upper >= 60
+            ) {
+                60
+            } else {
+                Toast.makeText(
+                    this,
+                    "Camera session did not confirm 60 FPS. Recording at 30 FPS instead.",
+                    Toast.LENGTH_LONG
+                ).show()
+                30
+            }
+        } else {
+            s.targetFps
+        }
+
         videoRecordingEngine.startRecording(
             width = encW,
             height = encH,
-            fps = s.targetFps,
+            fps = recordingFps,
             bitrateMbps = s.videoBitrateMbps,
             useHevc = s.useHevc,
             wantAudio = s.recordAudio,
