@@ -98,6 +98,22 @@ class CameraEngine(
     private var lastSettings: CameraSettingsState? = null
     private var rebindAttempts = 0
 
+    @Volatile
+    private var fullSensorRawJpegCaptureEnabled = false
+
+    fun isFullSensorRawJpegCaptureEnabled(): Boolean =
+        fullSensorRawJpegCaptureEnabled
+
+    fun usesFullSensorRawJpeg(lens: CameraLensInfo?, settings: CameraSettingsState): Boolean {
+        if (settings.captureMode != CaptureMode.PHOTO ||
+            settings.photoResolution != com.example.steadycam.core.PhotoResolutionOption.MP_48
+        ) return false
+        if (lens?.isFront != false || !lens.supportsRawCapture) return false
+        return lens.maximumResolutionPhotoSizes.any {
+            it.width.toLong() * it.height >= 40_000_000L
+        }
+    }
+
     fun initializeCapabilities(): DeviceCapabilityReport {
         val report = capabilitiesDetector.detectAll()
         _capabilityReport.value = report
@@ -255,6 +271,23 @@ class CameraEngine(
         }
         preview = newPreview
 
+        // Some devices expose full sensor resolution only through the separate
+        // maximum-resolution pixel mode and CameraX's paired RAW+JPEG output.
+        // Confirm CameraX advertises RAW+JPEG for this exact camera before binding it.
+        val fullSensorRawJpegRequested = usesFullSensorRawJpeg(lens, settings)
+        val cameraXSupportsRawJpeg = if (fullSensorRawJpegRequested) {
+            runCatching {
+                val info = provider.getCameraInfo(selector)
+                ImageCapture.getImageCaptureCapabilities(info)
+                    .supportedOutputFormats
+                    .contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        val useFullSensorRawJpeg = fullSensorRawJpegRequested && cameraXSupportsRawJpeg
+        fullSensorRawJpegCaptureEnabled = useFullSensorRawJpeg
+
         // ImageCapture is not needed while recording video. Keeping the
         // still-capture stream bound can restrict the camera's available
         // repeating frame rate on some devices. Bind it only in PHOTO mode.
@@ -263,30 +296,50 @@ class CameraEngine(
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
                 .setJpegQuality(100)
-            camera2Controller.configureImageCaptureQuality(captureBuilder, lens)
 
-            resolvePhotoCaptureSize(lens, settings)?.let { photoSize ->
-                val photoSelector = ResolutionSelector.Builder()
-                    .setAllowedResolutionMode(
-                        if (settings.photoResolution ==
-                            com.example.steadycam.core.PhotoResolutionOption.MP_48
-                        ) {
+            if (useFullSensorRawJpeg) {
+                captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            }
+            camera2Controller.configureImageCaptureQuality(
+                builder = captureBuilder,
+                lens = lens,
+                maximumResolutionMode = useFullSensorRawJpeg
+            )
+
+            if (useFullSensorRawJpeg) {
+                captureBuilder.setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAllowedResolutionMode(
                             ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
-                        } else {
-                            ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION
-                        }
-                    )
-                    .setResolutionStrategy(
-                        ResolutionStrategy(
-                            photoSize,
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         )
-                    )
-                    .build()
-                captureBuilder.setResolutionSelector(photoSelector)
+                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                        .build()
+                )
+            } else {
+                resolvePhotoCaptureSize(lens, settings)?.let { photoSize ->
+                    val photoSelector = ResolutionSelector.Builder()
+                        .setAllowedResolutionMode(
+                            if (settings.photoResolution ==
+                                com.example.steadycam.core.PhotoResolutionOption.MP_48
+                            ) {
+                                ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
+                            } else {
+                                ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION
+                            }
+                        )
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                photoSize,
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                        .build()
+                    captureBuilder.setResolutionSelector(photoSelector)
+                }
             }
             captureBuilder.build()
         } else {
+            fullSensorRawJpegCaptureEnabled = false
             null
         }
         imageCapture = capture
