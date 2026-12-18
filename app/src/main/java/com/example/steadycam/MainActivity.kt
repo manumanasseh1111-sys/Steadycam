@@ -258,6 +258,7 @@ class MainActivity : AppCompatActivity() {
             }
             cameraEngine.switchFrontBack(this, settingsManager.state.value)
             updateActiveLensMeta()
+            rebuildStabModeButtons()
         }
 
         binding.btnFlash.setOnClickListener { cycleFlashOrTorch() }
@@ -1233,6 +1234,7 @@ class MainActivity : AppCompatActivity() {
                     cameraEngine.selectLens(lens.cameraId, this@MainActivity, settingsManager.state.value)
                     buildLensButtons()
                     updateActiveLensMeta()
+                    rebuildStabModeButtons()
                 }
             }
             binding.lensButtonsContainer.addView(chip)
