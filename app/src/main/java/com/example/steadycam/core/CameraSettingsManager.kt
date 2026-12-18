@@ -13,7 +13,7 @@ enum class StabilizationMode(val label: String, val description: String) {
     HARDWARE_ONLY("OIS / Device EIS", "Uses camera hardware OIS & Camera2 EIS when available"),
     GYRO_CINEMATIC("Gyro EIS", "Sensor-fused gyroscope smoothing + dynamic crop compensation"),
     HORIZON_LEVEL("Horizon Level", "Gravity-aware roll leveling up to ±45° with edge-safe crop compensation"),
-    HORIZON_LOCK("Horizon Lock 360°", "Full 360° roll lock at native 1.0x scale with mirrored edge fill")
+    HORIZON_LOCK("Horizon Lock 360°", "Full 360° roll lock with native 1.0x foreground and co-rotating blurred corner fill")
 }
 
 enum class VideoResolutionOption(val width: Int, val height: Int, val label: String) {
