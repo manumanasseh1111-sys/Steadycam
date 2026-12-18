@@ -581,8 +581,14 @@ class GraphicsEngine(
      */
     fun prepareNativeCamera2PreviewSurface(
         size: Size,
+        rotationDegrees: Int,
         onReady: (Result<Surface>) -> Unit
     ) {
+        // Invalidate any late CameraX crop/rotation callback from the SurfaceRequest
+        // that was just released by unbindAll().
+        synchronized(this) {
+            surfaceRequestGeneration += 1L
+        }
         start()
         val handler = glHandler
         val context = displayContext
@@ -609,12 +615,13 @@ class GraphicsEngine(
                 cameraSurface = nativeSurface
                 activeCameraSize = size
                 activeCameraCropSize = size
-                cameraRotationDegrees = sensorOrientationDeg
+                val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+                cameraRotationDegrees = normalizedRotation
                 cameraXAdditionalTransform =
                     CameraXTextureTransform.buildAdditionalTransform(
                         bufferSize = size,
                         cropRect = Rect(0, 0, size.width, size.height),
-                        rotationDegrees = sensorOrientationDeg,
+                        rotationDegrees = normalizedRotation,
                         mirroring = false,
                         hasCameraTransform = false,
                         sensorOrientationDegrees = 0,

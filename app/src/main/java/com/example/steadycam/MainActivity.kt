@@ -1344,7 +1344,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (previewSize != null) {
-                graphicsEngine.prepareNativeCamera2PreviewSurface(previewSize) { surfaceResult ->
+                graphicsEngine.prepareNativeCamera2PreviewSurface(
+                    size = previewSize,
+                    rotationDegrees = orientationHint
+                ) { surfaceResult ->
                     startNativeRecording(surfaceResult.getOrNull())
                 }
             } else {

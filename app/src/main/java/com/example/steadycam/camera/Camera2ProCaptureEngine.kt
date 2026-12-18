@@ -518,24 +518,38 @@ class Camera2ProCaptureEngine(
                                     )
                                 }
 
+                                // Avoid requesting OIS and EIS simultaneously. Android documents
+                                // that the two stabilizers may interact badly when both are forced on.
+                                // Prefer optical stabilization (usually the safer 4K60 path); use EIS
+                                // only when OIS is unavailable on the active lens.
                                 val oisModes = characteristics.get(
                                     CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
                                 ) ?: intArrayOf()
-                                if (oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
+                                val oisEnabled = oisModes.contains(
+                                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                                )
+                                if (oisEnabled) {
                                     set(
                                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                                         CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                                     )
-                                }
-
-                                val eisModes = characteristics.get(
-                                    CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
-                                ) ?: intArrayOf()
-                                if (eisModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
                                     set(
                                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                                     )
+                                } else {
+                                    val eisModes = characteristics.get(
+                                        CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
+                                    ) ?: intArrayOf()
+                                    if (eisModes.contains(
+                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                        )
+                                    ) {
+                                        set(
+                                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                        )
+                                    }
                                 }
 
                                 val edgeModes = characteristics.get(
