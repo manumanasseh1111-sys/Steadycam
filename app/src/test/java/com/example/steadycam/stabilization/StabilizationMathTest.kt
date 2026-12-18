@@ -275,6 +275,25 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun gyroRollCorrectionFollowsCameraImageOrientation() {
+        assertEquals(
+            0.12f,
+            StabilizationEngine.mapRollCorrectionToCameraImage(0.12f, 1f),
+            0.0001f
+        )
+        assertEquals(
+            -0.12f,
+            StabilizationEngine.mapRollCorrectionToCameraImage(0.12f, -1f),
+            0.0001f
+        )
+        assertEquals(
+            0.12f,
+            StabilizationEngine.mapRollCorrectionToCameraImage(0.12f, 0f),
+            0.0001f
+        )
+    }
+
+    @Test
     fun gyroStabilizationDeadbandRemovesTinyAngularNoise() {
         assertEquals(
             0f,
