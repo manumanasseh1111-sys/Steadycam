@@ -745,7 +745,6 @@ class GraphicsEngine(
 
         stabilizationEngine.computeTransformMatrix(
             frameTimestampNs = sensorFrameTimestampNs,
-            isFrontCamera = isFrontCamera,
             outMatrix3 = stabMatrix,
             cameraRollSign = cameraRollSign,
             cameraTextureMatrix = combinedCameraTextureMatrix
