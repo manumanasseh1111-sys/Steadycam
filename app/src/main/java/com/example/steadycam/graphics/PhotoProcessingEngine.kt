@@ -54,6 +54,11 @@ class PhotoProcessingEngine {
                 CinematicShaders.VERTEX_SHADER,
                 CinematicShaders.FRAGMENT_2D_AI
             )
+            // Uniform updates below (including the 3D LUT sampler assignments)
+            // require this program to be current. Previously glUseProgram was
+            // called only after those assignments, so GLES rejected them and
+            // the photo LUT path could silently render with uninitialized values.
+            GLES30.glUseProgram(program)
 
             // Upload source bitmap (flip Y on readback so upload normal)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
