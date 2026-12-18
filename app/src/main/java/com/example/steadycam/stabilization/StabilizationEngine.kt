@@ -335,10 +335,10 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock intentionally stays at native 1.0x scale. The shader
-        // mirrors the transformed source only where rotation exposes corners,
-        // instead of using the large diagonal-safe digital crop that degraded
-        // detail and field of view. Other EIS modes retain their edge-safe crop.
+        // Horizon Lock intentionally keeps the sharp foreground at native
+        // 1.0x scale. The shader uses a co-rotating blurred background only in
+        // corners exposed by the full rotation. Other EIS modes retain their
+        // usual edge-safe crop.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
             HORIZON_LOCK_NATIVE_SCALE
         } else {
