@@ -245,6 +245,15 @@ class CameraEngine(
 
             resolvePhotoCaptureSize(lens, settings)?.let { photoSize ->
                 val photoSelector = ResolutionSelector.Builder()
+                    .setAllowedResolutionMode(
+                        if (settings.photoResolution ==
+                            com.example.steadycam.core.PhotoResolutionOption.MP_48
+                        ) {
+                            ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
+                        } else {
+                            ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION
+                        }
+                    )
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             photoSize,
