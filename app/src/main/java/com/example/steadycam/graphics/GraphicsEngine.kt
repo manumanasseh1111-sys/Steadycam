@@ -113,6 +113,7 @@ class GraphicsEngine(
     private var uTexelSizeLoc = -1
     private var uCompareEnabledLoc = -1
     private var uCompareSplitLoc = -1
+    private var uHorizonLockEdgeFillLoc = -1
 
     private val texMatrix = FloatArray(16)
     private val stabMatrix = FloatArray(9)
@@ -344,6 +345,9 @@ class GraphicsEngine(
 
         uCompareSplitLoc =
             GLES30.glGetUniformLocation(programId, "uCompareSplit")
+
+        uHorizonLockEdgeFillLoc =
+            GLES30.glGetUniformLocation(programId, "uHorizonLockEdgeFill")
 
         val tex = IntArray(2)
 
@@ -928,6 +932,10 @@ class GraphicsEngine(
             GLES30.glUniform2f(uAspectScaleLoc, 1f, 1f / drawAspect)
         }
         GLES30.glUniform1i(uRotateOutput90Loc, if (rotateOutput90) 1 else 0)
+        GLES30.glUniform1i(
+            uHorizonLockEdgeFillLoc,
+            if (stabilizationEngine.mode == com.example.steadycam.core.StabilizationMode.HORIZON_LOCK) 1 else 0
+        )
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
