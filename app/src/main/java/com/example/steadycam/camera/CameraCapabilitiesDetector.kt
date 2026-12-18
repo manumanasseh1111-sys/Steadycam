@@ -110,6 +110,13 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val aeStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) ?: Rational(1, 3)
 
                 val awbModes = (chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: intArrayOf()).toList()
+                val edgeModes = (
+                    chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
+                ).toList()
+                val noiseReductionModes = (
+                    chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+                        ?: intArrayOf()
+                ).toList()
                 val fpsRanges = (chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()).toList()
 
                 val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -199,6 +206,8 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     aeCompensationRange = aeRange,
                     aeCompensationStep = aeStep,
                     supportedAwbModes = awbModes,
+                    supportedEdgeModes = edgeModes,
+                    supportedNoiseReductionModes = noiseReductionModes,
                     supportedFpsRanges = fpsRanges,
                     supported60FpsSizes = supported60FpsSizes,
                     supportedVideoSizes = videoSizes,
