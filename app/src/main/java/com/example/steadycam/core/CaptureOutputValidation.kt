@@ -6,7 +6,7 @@ package com.example.steadycam.core
  */
 object CaptureOutputValidation {
     const val MIN_48MP_PIXELS = 44_000_000L
-    const val MIN_VERIFIED_60_FPS = 58.0
+    const val MIN_VERIFIED_60_FPS = 59.0
 
     fun is48Mp(width: Int, height: Int): Boolean =
         width > 0 && height > 0 &&
@@ -54,5 +54,5 @@ data class RecordedVideoMetrics(
         } == true
 
     val verified4k60: Boolean
-        get() = isUhd4k && sustained60Fps
+        get() = requestedFps >= 60 && isUhd4k && sustained60Fps
 }
