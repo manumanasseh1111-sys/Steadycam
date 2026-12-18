@@ -895,10 +895,20 @@ class MainActivity : AppCompatActivity() {
             ) { result ->
                 runOnUiThread {
                     result.onSuccess { res ->
+                        val megapixels = (
+                            res.capturedWidth.toLong() * res.capturedHeight.toLong() / 100_000L
+                        ).toFloat() / 10f
+                        val captureSize = String.format(
+                            java.util.Locale.US,
+                            "%dx%d • %.1f MP",
+                            res.capturedWidth,
+                            res.capturedHeight,
+                            megapixels
+                        )
                         val msg = if (res.wasProcessed) {
-                            "Saved Original + Graded${if (res.aiEnhanced) " (AI+)" else ""}"
+                            "Saved Original + Graded${if (res.aiEnhanced) " (AI+)" else ""} • $captureSize"
                         } else {
-                            "Photo saved"
+                            "Photo saved • $captureSize"
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                         refreshGalleryThumbnail()
