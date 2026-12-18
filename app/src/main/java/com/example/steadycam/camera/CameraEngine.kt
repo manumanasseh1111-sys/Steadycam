@@ -14,6 +14,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
+import androidx.camera.core.SessionConfig
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -256,15 +257,9 @@ class CameraEngine(
             Preview.Builder()
                 .setResolutionSelector(previewResSelector)
 
-        // CameraX has its own target-frame-rate hint in addition to Camera2
-        // interop. Keep both requests aligned so the stream selector can choose
-        // a resolution/frame-rate combination that the HAL can actually run.
-        camera2Controller.chooseBestFpsRange(
-            lens.supportedFpsRanges,
-            settings.targetFps
-        )?.let { targetRange ->
-            previewBuilder.setTargetFrameRate(targetRange)
-        }
+        // Frame rate is selected after all use cases are assembled below.
+        // CameraX 1.5+ can validate the exact use-case combination through
+        // SessionConfig; a per-Preview hint alone can claim an unsupported mode.
 
         camera2Controller.configureUseCaseSession(
             builder = previewBuilder,
@@ -405,11 +400,52 @@ class CameraEngine(
         imageAnalysis?.let { activeUseCases.add(it) }
         capture?.let { activeUseCases.add(it) }
 
-        val camera = provider.bindToLifecycle(
-            lifecycleOwner,
-            selector,
+        // Ask CameraX which frame-rate ranges are actually supported by this
+        // exact combination (preview + capture/analysis), rather than relying
+        // only on a camera-wide AE range. This is important for 4K60, where
+        // the sensor may support 60 FPS but not with every stream combination.
+        val baseSessionConfig = SessionConfig.Builder(
             *activeUseCases.toTypedArray()
-        )
+        ).build()
+        val cameraInfo = provider.getCameraInfo(selector)
+        val supportedSessionRanges = runCatching {
+            cameraInfo.getSupportedFrameRateRanges(baseSessionConfig)
+        }.getOrDefault(emptySet())
+
+        val requestedRange = supportedSessionRanges.firstOrNull {
+            it.lower == settings.targetFps && it.upper == settings.targetFps
+        }
+        val fallbackRange = supportedSessionRanges.firstOrNull {
+            it.lower == 30 && it.upper == 30
+        } ?: supportedSessionRanges.firstOrNull {
+            it.lower <= 30 && it.upper >= 30
+        } ?: supportedSessionRanges.firstOrNull()
+
+        val selectedRange = requestedRange ?: fallbackRange
+        if (settings.captureMode == CaptureMode.VIDEO &&
+            settings.targetFps >= 60 && requestedRange == null
+        ) {
+            _events.tryEmit(
+                SteadyCamEvent.Warning(
+                    "60 FPS is not supported with the selected camera stream combination. Using the closest supported frame rate."
+                )
+            )
+        }
+
+        val camera = if (selectedRange != null) {
+            val sessionConfig = SessionConfig.Builder(
+                *activeUseCases.toTypedArray()
+            ).setFrameRateRange(selectedRange).build()
+            provider.bindToLifecycle(lifecycleOwner, selector, sessionConfig)
+        } else {
+            // Defensive fallback for unusual CameraX implementations that
+            // cannot report a supported range for this configuration.
+            provider.bindToLifecycle(
+                lifecycleOwner,
+                selector,
+                *activeUseCases.toTypedArray()
+            )
+        }
 
         boundCamera = camera
 
