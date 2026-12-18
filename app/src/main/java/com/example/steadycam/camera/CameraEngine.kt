@@ -1,6 +1,7 @@
 package com.example.steadycam.camera
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -245,8 +246,7 @@ class CameraEngine(
         lens: CameraLensInfo,
         settings: CameraSettingsState
     ) {
-        val selector =
-            buildSelectorForCameraId(lens.cameraId, lens.isFront)
+        val selector = buildSelectorForLens(lens)
 
         val requestedVideoSize =
             resolvePreviewOrRecordingSize(lens, settings)
@@ -763,29 +763,32 @@ class CameraEngine(
         }
     }
 
-    private fun buildSelectorForCameraId(
-        cameraId: String,
-        isFront: Boolean
-    ): CameraSelector {
+    private fun buildSelectorForLens(lens: CameraLensInfo): CameraSelector {
         val facing =
-            if (isFront) {
+            if (lens.isFront) {
                 CameraSelector.LENS_FACING_FRONT
             } else {
                 CameraSelector.LENS_FACING_BACK
             }
 
-        return CameraSelector.Builder()
+        val builder = CameraSelector.Builder()
             .requireLensFacing(facing)
             .addCameraFilter { infos ->
+                // A physical lens is selected through its owning logical camera.
                 val exact = infos.filter { info ->
                     runCatching {
-                        info.cameraId == cameraId
+                        info.cameraId == lens.logicalCameraId
                     }.getOrDefault(false)
                 }
-
                 exact.ifEmpty { infos }
             }
-            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            lens.physicalCameraId != null
+        ) {
+            builder.setPhysicalCameraId(lens.physicalCameraId)
+        }
+        return builder.build()
     }
 
     fun release() {

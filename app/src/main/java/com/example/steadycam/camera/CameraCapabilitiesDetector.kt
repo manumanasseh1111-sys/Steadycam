@@ -54,6 +54,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
     private fun detectCameraLenses(): List<CameraLensInfo> {
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val result = mutableListOf<CameraLensInfo>()
+        val logicalPhysicalPairs = mutableListOf<Pair<String, String>>()
         val ids = runCatching { manager.cameraIdList }.getOrNull() ?: return emptyList()
 
         // First collect rear focal lengths to generate meaningful labels (0.6x / 1x / 2x etc.)
@@ -76,6 +77,13 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
 
                 val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)
+                ) {
+                    runCatching { chars.physicalCameraIds }
+                        .getOrDefault(emptySet())
+                        .forEach { physicalId -> logicalPhysicalPairs += id to physicalId }
+                }
                 val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
                     ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
                 val hwLabel = when (hwLevel) {
@@ -234,6 +242,8 @@ class CameraCapabilitiesDetector(private val context: Context) {
 
                 result += CameraLensInfo(
                     cameraId = id,
+                    logicalCameraId = id,
+                    equivalentFocalLength35mm = equivalentFocalLength35mm(chars),
                     label = label,
                     lensFacing = facing,
                     isFront = isFront,
@@ -271,7 +281,86 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 )
             }
         }
+
+        // Expose physical members of a logical rear camera as selectable CameraX
+        // lenses. CameraX then binds the logical camera with setPhysicalCameraId(),
+        // avoiding unsupported private/OEM camera APIs.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            logicalPhysicalPairs.distinct().forEach { (logicalId, physicalId) ->
+                if (physicalId in ids) return@forEach
+                val logicalLens = result.firstOrNull { it.cameraId == logicalId }
+                    ?: return@forEach
+                val physicalLens = runCatching {
+                    val physicalChars = manager.getCameraCharacteristics(physicalId)
+                    val facing = physicalChars.get(CameraCharacteristics.LENS_FACING)
+                        ?: logicalLens.lensFacing
+                    if (facing != CameraCharacteristics.LENS_FACING_BACK) {
+                        return@runCatching null
+                    }
+
+                    val physicalFocalLengths =
+                        physicalChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    val physicalEquivalent = equivalentFocalLength35mm(physicalChars)
+                    val logicalEquivalent = logicalLens.equivalentFocalLength35mm
+                    val rawPhysicalFocal = physicalFocalLengths?.firstOrNull()
+                    val rawLogicalFocal = logicalLens.focalLengthsMm.firstOrNull()
+                    val relativeFocal = when {
+                        physicalEquivalent != null && logicalEquivalent != null &&
+                            logicalEquivalent > 0f ->
+                            physicalEquivalent / logicalEquivalent
+                        rawPhysicalFocal != null && rawLogicalFocal != null && rawLogicalFocal > 0f ->
+                            rawPhysicalFocal / rawLogicalFocal
+                        else -> 1f
+                    }
+
+                    // Only expose a genuinely wider physical module. Ignore the
+                    // primary and telephoto modules, which remain on the parent lens.
+                    if (!relativeFocal.isFinite() || relativeFocal >= 0.85f) {
+                        return@runCatching null
+                    }
+
+                    val label = String.format(
+                        java.util.Locale.US,
+                        "%.1fx Ultra-Wide (%s)",
+                        relativeFocal,
+                        physicalId
+                    )
+                    logicalLens.copy(
+                        cameraId = "$logicalId@$physicalId",
+                        logicalCameraId = logicalId,
+                        physicalCameraId = physicalId,
+                        equivalentFocalLength35mm = physicalEquivalent,
+                        focalLengthsMm = physicalFocalLengths ?: logicalLens.focalLengthsMm,
+                        label = label
+                    )
+                }.getOrNull()
+
+                if (physicalLens != null &&
+                    result.none { it.cameraId == physicalLens.cameraId }
+                ) {
+                    result += physicalLens
+                }
+            }
+        }
         return result
+    }
+
+    private fun equivalentFocalLength35mm(
+        characteristics: android.hardware.camera2.CameraCharacteristics
+    ): Float? {
+        val focalLength = characteristics
+            .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull()
+            ?: return null
+        val sensorSize = characteristics
+            .get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            ?: return null
+        val sensorDiagonal = kotlin.math.sqrt(
+            sensorSize.width.toDouble() * sensorSize.width +
+                sensorSize.height.toDouble() * sensorSize.height
+        ).toFloat()
+        if (sensorDiagonal <= 0f) return null
+        return focalLength * 43.266615f / sensorDiagonal
     }
 
     private data class HardwareVideoEncoder(
