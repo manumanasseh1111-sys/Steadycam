@@ -284,7 +284,10 @@ class CameraCapabilitiesDetector(private val context: Context) {
             avcSupports4k60 = supportsSizeAndRate(avcCap, 3840, 2160, 60.0),
             hevcSupports4k60 = supportsSizeAndRate(hevcCap, 3840, 2160, 60.0),
             avcSupports1080p60 = supportsSizeAndRate(avcCap, 1920, 1080, 60.0),
-            hevcSupports1080p60 = supportsSizeAndRate(hevcCap, 1920, 1080, 60.0)
+            hevcSupports1080p60 = supportsSizeAndRate(hevcCap, 1920, 1080, 60.0),
+            hevcSupports4k30 = supportsSizeAndRate(hevcCap, 3840, 2160, 30.0),
+            avcSupports720p60 = supportsSizeAndRate(avcCap, 1280, 720, 60.0),
+            hevcSupports720p60 = supportsSizeAndRate(hevcCap, 1280, 720, 60.0)
         )
     }
 
