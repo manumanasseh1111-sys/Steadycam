@@ -51,6 +51,8 @@ class StabilizationEngine(
     // prevents sensor noise from becoming visible frame-to-frame image wobble.
     private var filteredHorizonLevelRoll = 0f
     private var hasFilteredHorizonLevelRoll = false
+    private var filteredHorizonLockRoll = 0f
+    private var hasFilteredHorizonLockRoll = false
 
     @Volatile
     var currentCropPercent: Int = 0
@@ -76,6 +78,8 @@ class StabilizationEngine(
         smoothedRoll = 0f
         filteredHorizonLevelRoll = 0f
         hasFilteredHorizonLevelRoll = false
+        filteredHorizonLockRoll = 0f
+        hasFilteredHorizonLockRoll = false
         horizonLockEngine.reset()
     }
 
@@ -163,6 +167,24 @@ class StabilizationEngine(
             -maxHorizonLevelTilt,
             maxHorizonLevelTilt
         )
+        val horizonLockRollRad = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+            if (!hasFilteredHorizonLockRoll) {
+                filteredHorizonLockRoll = worldRollRad
+                hasFilteredHorizonLockRoll = true
+            } else {
+                filteredHorizonLockRoll = smoothHorizonLevelRoll(
+                    currentRoll = filteredHorizonLockRoll,
+                    targetRoll = worldRollRad,
+                    dtSeconds = dtTotalSec,
+                    timeConstantSeconds = 0.07f
+                )
+            }
+            filteredHorizonLockRoll
+        } else {
+            hasFilteredHorizonLockRoll = false
+            worldRollRad
+        }
+
         val horizonLevelRollRad = if (activeMode == StabilizationMode.HORIZON_LEVEL) {
             if (!hasFilteredHorizonLevelRoll) {
                 filteredHorizonLevelRoll = horizonLevelTarget
@@ -234,11 +256,15 @@ class StabilizationEngine(
         }
 
         // Exponential leak to keep raw and smoothed centered over long steady shots
-        val recenter = 0.02f
-        integratedYaw *= (1f - recenter)
-        smoothedYaw *= (1f - recenter)
-        integratedPitch *= (1f - recenter)
-        smoothedPitch *= (1f - recenter)
+        val recenterRetention = if (dtTotalSec > 0f) {
+            exp(-dtTotalSec.toDouble() / 3.0).toFloat()
+        } else {
+            1f
+        }
+        integratedYaw *= recenterRetention
+        smoothedYaw *= recenterRetention
+        integratedPitch *= recenterRetention
+        smoothedPitch *= recenterRetention
 
         val eisRoll = applyAngularDeadband(
             (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f),
@@ -247,11 +273,7 @@ class StabilizationEngine(
         val corrRollRad = when (activeMode) {
             StabilizationMode.GYRO_CINEMATIC -> eisRoll
             StabilizationMode.HORIZON_LEVEL -> horizonLevelRollRad
-            StabilizationMode.HORIZON_LOCK -> smoothHorizonLevelRoll(
-                currentRoll = worldRollRad,
-                targetRoll = worldRollRad,
-                dtSeconds = 0f
-            )
+            StabilizationMode.HORIZON_LOCK -> horizonLockRollRad
             else -> 0f
         }
 
