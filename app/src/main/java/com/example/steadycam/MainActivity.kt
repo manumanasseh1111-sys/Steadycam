@@ -803,7 +803,7 @@ class MainActivity : AppCompatActivity() {
             append("\nSensors: ${stabilizationSensorSummary()}")
             if (unavailableReason != null) append("\nUnavailable: $unavailableReason")
             if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
-                append("\nKeeps native 1.0x framing with no digital crop. Mirrored edge fill covers corners exposed during 360° rotation.")
+                append("\nKeeps the sharp foreground at native 1.0x with no digital crop. A co-rotating blurred background fills corners exposed during 360° rotation.")
             }
         }
         performanceManager.setProfile(s.performanceProfile)
