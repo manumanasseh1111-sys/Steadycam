@@ -136,8 +136,14 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val has60FpsAeRange = fpsRanges.any {
                     it.lower <= 60 && it.upper >= 60
                 }
-                val supported60FpsSizes = if (has60FpsAeRange && map != null) {
-                    videoSizes.filter { size ->
+                // 60 FPS is enabled only for PRIVATE/SurfaceTexture outputs,
+                // because that is the actual source surface used by SteadyCam's
+                // CameraX -> OpenGL -> encoder pipeline. MediaRecorder-only sizes
+                // must not be mistaken for compatible CameraX preview streams.
+                val supported60FpsSizes = if (
+                    has60FpsAeRange && map != null && surfaceTextureSizes.isNotEmpty()
+                ) {
+                    surfaceTextureSizes.filter { size ->
                         val minFrameDurationNs = runCatching {
                             map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
                         }.getOrDefault(Long.MAX_VALUE)
@@ -165,13 +171,9 @@ class CameraCapabilitiesDetector(private val context: Context) {
 
                 val supports4k = videoSizes.any { it.width >= 3840 && it.height >= 2160 }
                 val supports60Fps = supported60FpsSizes.isNotEmpty()
-                val min4kFrameDurationNs = runCatching {
-                    val s4k = videoSizes.firstOrNull { it.width == 3840 && it.height == 2160 }
-                    if (s4k != null) map?.getOutputMinFrameDuration(SurfaceTexture::class.java, s4k) ?: 0L
-                    else Long.MAX_VALUE
-                }.getOrDefault(Long.MAX_VALUE)
-                val supports4k60 = supports4k && supports60Fps &&
-                    min4kFrameDurationNs in 1L..17_000_000L
+                val supports4k60 = supported60FpsSizes.any {
+                    it.width >= 3840 && it.height >= 2160
+                }
 
                 val label = if (isFront) {
                     "Front (${id})"
