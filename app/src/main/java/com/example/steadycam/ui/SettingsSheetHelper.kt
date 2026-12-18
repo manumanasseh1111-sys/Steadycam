@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.util.Size
 import android.view.LayoutInflater
+import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.SeekBar
@@ -14,6 +15,7 @@ import com.example.steadycam.camera.CameraLensInfo
 import com.example.steadycam.camera.DeviceCapabilityReport
 import com.example.steadycam.core.CameraSettingsManager
 import com.example.steadycam.core.PerformanceProfile
+import com.example.steadycam.core.PhotoResolutionOption
 import com.example.steadycam.core.VideoResolutionOption
 import com.google.android.material.switchmaterial.SwitchMaterial
 
@@ -32,6 +34,30 @@ object SettingsSheetHelper {
     ) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_settings_sheet, null)
         val current = settingsManager.state.value
+
+        val groupPhoto = view.findViewById<LinearLayout>(R.id.groupPhotoSettings)
+        val groupVideo = view.findViewById<LinearLayout>(R.id.groupVideoSettings)
+        val isPhotoMode = current.captureMode == com.example.steadycam.core.CaptureMode.PHOTO
+        groupPhoto.visibility = if (isPhotoMode) android.view.View.VISIBLE else android.view.View.GONE
+        groupVideo.visibility = if (isPhotoMode) android.view.View.GONE else android.view.View.VISIBLE
+
+        val rb12mp = view.findViewById<RadioButton>(R.id.rb12mp)
+        val rb48mp = view.findViewById<RadioButton>(R.id.rb48mp)
+        val photoSizes = activeLens?.supportedPhotoSizes.orEmpty()
+        val supports12mp = photoSizes.any { it.width.toLong() * it.height >= 9_000_000L }
+        val largestPhotoSize = photoSizes.maxByOrNull { it.width.toLong() * it.height }
+        val supports48mp = (largestPhotoSize?.width?.toLong() ?: 0L) *
+            (largestPhotoSize?.height?.toLong() ?: 0L) >= 40_000_000L
+
+        rb12mp.text = if (supports12mp) "12 MP" else "Max available"
+        rb12mp.isEnabled = photoSizes.isNotEmpty()
+        rb48mp.text = if (supports48mp) "48 MP" else "48 MP (Unavailable)"
+        rb48mp.isEnabled = supports48mp
+        if (current.photoResolution == PhotoResolutionOption.MP_48 && supports48mp) {
+            rb48mp.isChecked = true
+        } else {
+            rb12mp.isChecked = true
+        }
 
         val rgRes = view.findViewById<RadioGroup>(R.id.rgResolution)
         val rb4k = view.findViewById<RadioButton>(R.id.rb4k)
@@ -104,6 +130,19 @@ object SettingsSheetHelper {
         AlertDialog.Builder(context)
             .setView(view)
             .setPositiveButton("Apply") { _, _ ->
+                if (isPhotoMode) {
+                    val selectedPhotoResolution =
+                        if (rb48mp.isChecked && supports48mp) {
+                            PhotoResolutionOption.MP_48
+                        } else {
+                            PhotoResolutionOption.MP_12
+                        }
+                    val needsPhotoRebind = selectedPhotoResolution != current.photoResolution
+                    settingsManager.update {
+                        it.copy(photoResolution = selectedPhotoResolution)
+                    }
+                    if (needsPhotoRebind) onRebindRequested()
+                } else {
                 val requestedRes = when (rgRes.checkedRadioButtonId) {
                     R.id.rb4k -> VideoResolutionOption.UHD_4K
                     R.id.rb720p -> VideoResolutionOption.HD_720P
@@ -156,6 +195,7 @@ object SettingsSheetHelper {
                     ).show()
                 }
                 if (needsRebind) onRebindRequested()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -200,6 +240,10 @@ object SettingsSheetHelper {
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
                 appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
+                appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
+                    val mp = size.width.toLong() * size.height / 1_000_000.0
+                    String.format(java.util.Locale.US, "%.1fMP(%dx%d)", mp, size.width, size.height)
+                }}")
                 appendLine("  ISO=${lens.isoRange}, ExpNs=${lens.exposureTimeRangeNs}")
             }
         }.trim()
