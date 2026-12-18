@@ -206,6 +206,12 @@ class CameraEngine(
         }
 
         _activeCameraId.value = chosenLens.cameraId
+        Log.i(
+            TAG,
+            "Binding lens=${chosenLens.label}, logical=${chosenLens.logicalCameraId}, " +
+                "physical=${chosenLens.physicalCameraId ?: "none"}, " +
+                "opticalFactor=${CameraZoomPresets.opticalFactor(chosenLens)}"
+        )
         manualControlsEngine.onLensSelected(chosenLens)
         val initialZoom = initialLogicalZoomRatio ?: CameraZoomPresets.opticalFactor(chosenLens)
         manualControlsEngine.update { it.copy(zoomRatio = initialZoom) }
@@ -774,13 +780,23 @@ class CameraEngine(
         val builder = CameraSelector.Builder()
             .requireLensFacing(facing)
             .addCameraFilter { infos ->
-                // A physical lens is selected through its owning logical camera.
+                // Never silently fall back to a different rear camera. A physical
+                // ultra-wide route is valid only when its logical parent is selected.
                 val exact = infos.filter { info ->
                     runCatching {
                         info.cameraId == lens.logicalCameraId
                     }.getOrDefault(false)
                 }
-                exact.ifEmpty { infos }
+                if (exact.isEmpty()) {
+                    Log.e(
+                        TAG,
+                        "CameraX did not expose logical camera ${lens.logicalCameraId} " +
+                            "for requested lens ${lens.label}; available=${infos.mapNotNull { info ->
+                                runCatching { info.cameraId }.getOrNull()
+                            }}"
+                    )
+                }
+                exact
             }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
