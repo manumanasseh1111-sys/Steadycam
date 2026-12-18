@@ -33,7 +33,12 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
 
     private val rotationMatrix = FloatArray(9)
     private val orientationLock = Any()
-    private val orientationBuffer = ArrayDeque<MotionSample>(1024)
+    private val orientationTimestamps = LongArray(MAX_ORIENTATION_SAMPLES)
+    private val orientationUpX = FloatArray(MAX_ORIENTATION_SAMPLES)
+    private val orientationUpY = FloatArray(MAX_ORIENTATION_SAMPLES)
+    private val orientationUpZ = FloatArray(MAX_ORIENTATION_SAMPLES)
+    private var orientationHead = -1
+    private var orientationCount = 0
 
     private var sensorThread: HandlerThread? = null
     private var sensorHandler: Handler? = null
@@ -83,7 +88,10 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
         sensorThread = null
         sensorHandler = null
         synchronized(gyroLock) { gyroBuffer.clear() }
-        synchronized(orientationLock) { orientationBuffer.clear() }
+        synchronized(orientationLock) {
+            orientationHead = -1
+            orientationCount = 0
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -101,17 +109,15 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
                     }
                     // Third row of the device-to-world rotation matrix:
                     // world-up expressed in the phone's device coordinate system.
-                    val sample = MotionSample(
-                        timestampNs = event.timestamp,
-                        x = rotationMatrix[6],
-                        y = rotationMatrix[7],
-                        z = rotationMatrix[8]
-                    )
                     synchronized(orientationLock) {
-                        if (orientationBuffer.size >= MAX_ORIENTATION_SAMPLES) {
-                            orientationBuffer.removeFirst()
-                        }
-                        orientationBuffer.addLast(sample)
+                        orientationHead =
+                            (orientationHead + 1) % MAX_ORIENTATION_SAMPLES
+                        orientationTimestamps[orientationHead] = event.timestamp
+                        orientationUpX[orientationHead] = rotationMatrix[6]
+                        orientationUpY[orientationHead] = rotationMatrix[7]
+                        orientationUpZ[orientationHead] = rotationMatrix[8]
+                        orientationCount =
+                            (orientationCount + 1).coerceAtMost(MAX_ORIENTATION_SAMPLES)
                     }
                 }
             }
@@ -155,44 +161,67 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
      */
     fun worldUpVectorAt(timestampNs: Long, out: FloatArray): Boolean {
         if (out.size < 3) return false
-        val samples = synchronized(orientationLock) { orientationBuffer.toList() }
-        if (samples.isEmpty()) return false
 
-        val first = samples.first()
-        val last = samples.last()
+        synchronized(orientationLock) {
+            if (orientationCount == 0) return false
 
-        val x: Float
-        val y: Float
-        val z: Float
+            val oldestIndex =
+                (orientationHead - orientationCount + 1 + MAX_ORIENTATION_SAMPLES) %
+                    MAX_ORIENTATION_SAMPLES
+            val oldestTimestamp = orientationTimestamps[oldestIndex]
+            val newestTimestamp = orientationTimestamps[orientationHead]
 
-        if (timestampNs <= first.timestampNs) {
-            x = first.x; y = first.y; z = first.z
-        } else if (timestampNs >= last.timestampNs) {
-            x = last.x; y = last.y; z = last.z
-        } else {
-            var before = first
-            var after: MotionSample? = null
-            for (sample in samples) {
-                if (sample.timestampNs >= timestampNs) {
-                    after = sample
-                    break
+            if (timestampNs <= oldestTimestamp) {
+                out[0] = orientationUpX[oldestIndex]
+                out[1] = orientationUpY[oldestIndex]
+                out[2] = orientationUpZ[oldestIndex]
+            } else if (timestampNs >= newestTimestamp) {
+                out[0] = orientationUpX[orientationHead]
+                out[1] = orientationUpY[orientationHead]
+                out[2] = orientationUpZ[orientationHead]
+            } else {
+                var previousIndex = oldestIndex
+                var found = false
+
+                for (step in 1 until orientationCount) {
+                    val nextIndex =
+                        (oldestIndex + step) % MAX_ORIENTATION_SAMPLES
+                    val nextTimestamp = orientationTimestamps[nextIndex]
+
+                    if (nextTimestamp >= timestampNs) {
+                        val previousTimestamp = orientationTimestamps[previousIndex]
+                        val span = (nextTimestamp - previousTimestamp).coerceAtLeast(1L)
+                        val fraction =
+                            ((timestampNs - previousTimestamp).toFloat() / span)
+                                .coerceIn(0f, 1f)
+
+                        out[0] = orientationUpX[previousIndex] +
+                            (orientationUpX[nextIndex] - orientationUpX[previousIndex]) * fraction
+                        out[1] = orientationUpY[previousIndex] +
+                            (orientationUpY[nextIndex] - orientationUpY[previousIndex]) * fraction
+                        out[2] = orientationUpZ[previousIndex] +
+                            (orientationUpZ[nextIndex] - orientationUpZ[previousIndex]) * fraction
+                        found = true
+                        break
+                    }
+                    previousIndex = nextIndex
                 }
-                before = sample
+
+                if (!found) {
+                    out[0] = orientationUpX[orientationHead]
+                    out[1] = orientationUpY[orientationHead]
+                    out[2] = orientationUpZ[orientationHead]
+                }
             }
-            val next = after ?: last
-            val span = (next.timestampNs - before.timestampNs).coerceAtLeast(1L)
-            val fraction = ((timestampNs - before.timestampNs).toFloat() / span)
-                .coerceIn(0f, 1f)
-            x = before.x + (next.x - before.x) * fraction
-            y = before.y + (next.y - before.y) * fraction
-            z = before.z + (next.z - before.z) * fraction
         }
 
-        val magnitude = kotlin.math.sqrt(x * x + y * y + z * z)
+        val magnitude = kotlin.math.sqrt(
+            out[0] * out[0] + out[1] * out[1] + out[2] * out[2]
+        )
         if (magnitude < 1e-6f) return false
-        out[0] = x / magnitude
-        out[1] = y / magnitude
-        out[2] = z / magnitude
+        out[0] /= magnitude
+        out[1] /= magnitude
+        out[2] /= magnitude
         return true
     }
 
