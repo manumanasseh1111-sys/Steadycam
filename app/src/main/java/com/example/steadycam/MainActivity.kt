@@ -514,7 +514,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun rebu    private fun stabilizationModeUnavailableReason(mode: StabilizationMode): String? {
+    private fun stabilizationModeUnavailableReason(mode: StabilizationMode): String? {
         val lens = cameraEngine.getActiveLens()
         return when (mode) {
             StabilizationMode.OFF -> null
@@ -624,7 +624,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-360-degree horizon lock needs a large safety crop. Following the
+    /**
+     * Full 360-degree horizon lock needs a large safety crop. Following the
      * HorizonCam reference implementation, prefer the widest rear lens so the
      * crop removes less of the scene relative to the main camera.
      */
