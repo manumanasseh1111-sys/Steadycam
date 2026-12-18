@@ -1253,107 +1253,139 @@ class MainActivity : AppCompatActivity() {
             val lens = cameraEngine.getActiveLens()
             val recordingSize = cameraEngine.getNative60FpsRecordingSize(s)
             val fpsRange = cameraEngine.getNative60FpsAeRange()
-            if (lens == null || recordingSize == null || fpsRange == null) {
+            if (lens == null || fpsRange == null) {
                 Toast.makeText(
                     this,
-                    "This camera does not expose a compatible Camera2 MediaRecorder stream and AE range reaching 60 FPS at this resolution. Try 1080p or 30 FPS.",
+                    "Camera2 does not expose an AE range reaching 60 FPS for this lens.",
                     Toast.LENGTH_LONG
                 ).show()
                 return
             }
 
-            val displayRotation = when (windowManager.defaultDisplay.rotation) {
-                android.view.Surface.ROTATION_90 -> 90
-                android.view.Surface.ROTATION_180 -> 180
-                android.view.Surface.ROTATION_270 -> 270
-                else -> 0
-            }
-            val orientationHint =
-                (lens.sensorOrientationDeg - displayRotation + 360) % 360
+            if (recordingSize == null) {
+                // Some devices expose 60 FPS for the PRIVATE/SurfaceTexture
+                // preview stream but not for a separate MediaRecorder output.
+                // In that case keep CameraX + GL active and encode its frames at
+                // 60 only after the actual bound preview and session are verified.
+                val previewSize = cameraEngine.getBoundPreviewResolution()
+                val negotiatedRange = cameraEngine.getNegotiatedFrameRateRange()
+                val previewStreamSupports60 = previewSize != null &&
+                    lens.supported60FpsSizes.any {
+                        (it.width == previewSize.width && it.height == previewSize.height) ||
+                            (it.width == previewSize.height && it.height == previewSize.width)
+                    }
+                val cameraXSessionSupports60 = negotiatedRange != null &&
+                    negotiatedRange.lower <= 60 && negotiatedRange.upper >= 60
 
-            nativeCamera2StartPending = true
-            cameraEngine.unbindCameraXForNativeCapture()
+                if (!previewStreamSupports60 || !cameraXSessionSupports60) {
+                    Toast.makeText(
+                        this,
+                        "No verified 60 FPS camera preview session is currently bound. Choose 30 FPS or inspect the hardware report.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
 
-            val previewSize = cameraEngine.getNative60FpsPreviewSize()
-            val startNativeRecording: (android.view.Surface?) -> Unit = { previewSurface ->
-                camera2ProCaptureEngine.start60FpsRecording(
-                    cameraId = lens.logicalCameraId,
-                    videoSize = recordingSize,
-                    previewSurface = previewSurface,
-                    fpsRange = fpsRange,
-                    orientationHintDegrees = orientationHint,
-                    bitrateMbps = s.videoBitrateMbps,
-                    useHevc = s.useHevc,
-                    wantAudio = s.recordAudio,
-                    onStarted = { audioEnabled, encoderName, previewAttached ->
-                        nativeCamera2StartPending = false
-                        videoRecordingEngine.markExternalRecordingStarted(
-                            width = recordingSize.width,
-                            height = recordingSize.height,
-                            fps = 60,
-                            bitrateMbps = s.videoBitrateMbps,
-                            audioEnabled = audioEnabled,
-                            encoderName = encoderName
-                        )
-                        val resolutionLabel = if (
-                            maxOf(recordingSize.width, recordingSize.height) >= 3840
-                        ) "4K" else "${minOf(recordingSize.width, recordingSize.height)}p"
-                        val fpsMessage = if (fpsRange.lower == 60) {
-                            "fixed 60 FPS"
-                        } else {
-                            "up to 60 FPS (adaptive AE ${fpsRange.lower}-${fpsRange.upper})"
-                        }
-                        val previewMessage = if (previewAttached) {
-                            "Live preview active."
-                        } else {
-                            "Camera cannot run preview and recorder together at 60 FPS; preview is paused while recording."
-                        }
-                        Toast.makeText(
-                            this,
-                            "Camera2 native ${resolutionLabel} $fpsMessage started. Hardware stabilization is used; GL Horizon Lock and LUT are bypassed. $previewMessage",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    },
-                    onError = { error ->
-                        runOnUiThread {
+                Toast.makeText(
+                    this,
+                    "Using verified CameraX preview + GL recording at 60 FPS. Stabilization and LUT remain active; saved FPS will be checked.",
+                    Toast.LENGTH_LONG
+                ).show()
+                // Deliberately fall through to the existing GL/MediaCodec path.
+            } else {
+                val displayRotation = when (windowManager.defaultDisplay.rotation) {
+                    android.view.Surface.ROTATION_90 -> 90
+                    android.view.Surface.ROTATION_180 -> 180
+                    android.view.Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                val orientationHint =
+                    (lens.sensorOrientationDeg - displayRotation + 360) % 360
+
+                nativeCamera2StartPending = true
+                cameraEngine.unbindCameraXForNativeCapture()
+
+                val previewSize = cameraEngine.getNative60FpsPreviewSize()
+                val startNativeRecording: (android.view.Surface?) -> Unit = { previewSurface ->
+                    camera2ProCaptureEngine.start60FpsRecording(
+                        cameraId = lens.logicalCameraId,
+                        videoSize = recordingSize,
+                        previewSurface = previewSurface,
+                        fpsRange = fpsRange,
+                        orientationHintDegrees = orientationHint,
+                        bitrateMbps = s.videoBitrateMbps,
+                        useHevc = s.useHevc,
+                        wantAudio = s.recordAudio,
+                        onStarted = { audioEnabled, encoderName, previewAttached ->
                             nativeCamera2StartPending = false
-                            if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
-                                videoRecordingEngine.markExternalRecordingFinalizing()
-                                videoRecordingEngine.completeExternalRecording(
-                                    Result.failure(error)
-                                ) { saved ->
-                                    handleVideoSaveResult(saved)
-                                }
+                            videoRecordingEngine.markExternalRecordingStarted(
+                                width = recordingSize.width,
+                                height = recordingSize.height,
+                                fps = 60,
+                                bitrateMbps = s.videoBitrateMbps,
+                                audioEnabled = audioEnabled,
+                                encoderName = encoderName
+                            )
+                            val resolutionLabel = if (
+                                maxOf(recordingSize.width, recordingSize.height) >= 3840
+                            ) "4K" else "${minOf(recordingSize.width, recordingSize.height)}p"
+                            val fpsMessage = if (fpsRange.lower == 60) {
+                                "fixed 60 FPS"
+                            } else {
+                                "up to 60 FPS (adaptive AE ${fpsRange.lower}-${fpsRange.upper})"
                             }
-                            if (!isFinishing && !isDestroyed) {
-                                cameraEngine.bindCamera(
-                                    this,
-                                    settingsManager.state.value,
-                                    targetCameraId = lens.cameraId
-                                )
-                                updateActiveLensMeta()
+                            val previewMessage = if (previewAttached) {
+                                "Live preview active."
+                            } else {
+                                "Camera cannot run preview and recorder together at 60 FPS; preview is paused while recording."
                             }
                             Toast.makeText(
                                 this,
-                                "Native 60 FPS start failed: ${error.localizedMessage}",
+                                "Camera2 native ${resolutionLabel} $fpsMessage started. Hardware stabilization is used; GL Horizon Lock and LUT are bypassed. $previewMessage",
                                 Toast.LENGTH_LONG
                             ).show()
+                        },
+                        onError = { error ->
+                            runOnUiThread {
+                                nativeCamera2StartPending = false
+                                if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+                                    videoRecordingEngine.markExternalRecordingFinalizing()
+                                    videoRecordingEngine.completeExternalRecording(
+                                        Result.failure(error)
+                                    ) { saved ->
+                                        handleVideoSaveResult(saved)
+                                    }
+                                }
+                                if (!isFinishing && !isDestroyed) {
+                                    cameraEngine.bindCamera(
+                                        this,
+                                        settingsManager.state.value,
+                                        targetCameraId = lens.cameraId
+                                    )
+                                    updateActiveLensMeta()
+                                }
+                                Toast.makeText(
+                                    this,
+                                    "Native 60 FPS start failed: ${error.localizedMessage}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
-                    }
-                )
-            }
-
-            if (previewSize != null) {
-                graphicsEngine.prepareNativeCamera2PreviewSurface(
-                    size = previewSize,
-                    rotationDegrees = orientationHint
-                ) { surfaceResult ->
-                    startNativeRecording(surfaceResult.getOrNull())
+                    )
                 }
-            } else {
-                startNativeRecording(null)
+
+                if (previewSize != null) {
+                    graphicsEngine.prepareNativeCamera2PreviewSurface(
+                        size = previewSize,
+                        rotationDegrees = orientationHint
+                    ) { surfaceResult ->
+                        startNativeRecording(surfaceResult.getOrNull())
+                    }
+                } else {
+                    startNativeRecording(null)
+                }
+                return
             }
-            return
         }
 
         val lens = cameraEngine.getActiveLens()
