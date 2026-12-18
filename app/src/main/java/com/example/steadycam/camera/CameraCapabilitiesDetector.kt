@@ -165,6 +165,14 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     .distinct()
                     .sortedBy { it.width.toLong() * it.height.toLong() }
 
+                val constrainedHighSpeedModes = runCatching {
+                    map?.highSpeedVideoSizes.orEmpty().flatMap { size ->
+                        map?.getHighSpeedVideoFpsRangesFor(size).orEmpty().map { fpsRange ->
+                            "${size.width}x${size.height}@${fpsRange.lower}-${fpsRange.upper}fps"
+                        }
+                    }
+                }.getOrDefault(emptyList())
+
                 val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
                 val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     ?: floatArrayOf(rearFocalPrimary)
@@ -217,7 +225,8 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     maxZoomRatio = maxZoom,
                     supports4k = supports4k,
                     supports60Fps = supports60Fps,
-                    supports4k60Fps = supports4k60
+                    supports4k60Fps = supports4k60,
+                    constrainedHighSpeedVideoModes = constrainedHighSpeedModes
                 )
             }
         }
