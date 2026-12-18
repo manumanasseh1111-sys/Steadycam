@@ -755,8 +755,15 @@ class MainActivity : AppCompatActivity() {
         )
 
         val lens = cameraEngine.getActiveLens()
-        val resolvedSize = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
-        val resShort = if (resolvedSize.width >= 3840) "4K" else "${minOf(resolvedSize.width, resolvedSize.height)}p"
+        val requestedSize = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+        val resolvedSize = if (isVideo) {
+            cameraEngine.getBoundPreviewResolution() ?: requestedSize
+        } else {
+            requestedSize
+        }
+        val longSide = maxOf(resolvedSize.width, resolvedSize.height)
+        val shortSide = minOf(resolvedSize.width, resolvedSize.height)
+        val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
         val codecTag = if (s.useHevc) "HEVC" else "AVC"
         binding.btnResFpsPill.text = "$resShort • ${s.targetFps} • $codecTag"
 
