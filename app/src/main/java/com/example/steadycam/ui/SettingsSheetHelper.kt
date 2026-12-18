@@ -14,6 +14,7 @@ import com.example.steadycam.R
 import com.example.steadycam.camera.CameraLensInfo
 import com.example.steadycam.camera.DeviceCapabilityReport
 import com.example.steadycam.core.CameraSettingsManager
+import com.example.steadycam.core.CaptureMode
 import com.example.steadycam.core.PerformanceProfile
 import com.example.steadycam.core.PhotoResolutionOption
 import com.example.steadycam.core.VideoResolutionOption
@@ -37,9 +38,24 @@ object SettingsSheetHelper {
 
         val groupPhoto = view.findViewById<LinearLayout>(R.id.groupPhotoSettings)
         val groupVideo = view.findViewById<LinearLayout>(R.id.groupVideoSettings)
-        val isPhotoMode = current.captureMode == com.example.steadycam.core.CaptureMode.PHOTO
-        groupPhoto.visibility = if (isPhotoMode) android.view.View.VISIBLE else android.view.View.GONE
-        groupVideo.visibility = if (isPhotoMode) android.view.View.GONE else android.view.View.VISIBLE
+        val rgSettingsMode = view.findViewById<RadioGroup>(R.id.rgSettingsMode)
+        val rbSettingsPhoto = view.findViewById<RadioButton>(R.id.rbSettingsPhoto)
+        val rbSettingsVideo = view.findViewById<RadioButton>(R.id.rbSettingsVideo)
+
+        fun showSettingsTab(photo: Boolean) {
+            groupPhoto.visibility = if (photo) android.view.View.VISIBLE else android.view.View.GONE
+            groupVideo.visibility = if (photo) android.view.View.GONE else android.view.View.VISIBLE
+        }
+
+        if (current.captureMode == CaptureMode.PHOTO) {
+            rbSettingsPhoto.isChecked = true
+        } else {
+            rbSettingsVideo.isChecked = true
+        }
+        showSettingsTab(current.captureMode == CaptureMode.PHOTO)
+        rgSettingsMode.setOnCheckedChangeListener { _, checkedId ->
+            showSettingsTab(checkedId == R.id.rbSettingsPhoto)
+        }
 
         val rb12mp = view.findViewById<RadioButton>(R.id.rb12mp)
         val rb48mp = view.findViewById<RadioButton>(R.id.rb48mp)
@@ -130,7 +146,16 @@ object SettingsSheetHelper {
         AlertDialog.Builder(context)
             .setView(view)
             .setPositiveButton("Apply") { _, _ ->
-                if (isPhotoMode) {
+                val newPerf = when (rgPerf.checkedRadioButtonId) {
+                    R.id.rbPerfFast -> PerformanceProfile.PERFORMANCE
+                    R.id.rbPerfCinematic -> PerformanceProfile.CINEMATIC
+                    R.id.rbPerfMax -> PerformanceProfile.MAXIMUM_QUALITY
+                    else -> PerformanceProfile.BALANCED
+                }
+
+                val photoTabSelected =
+                    rgSettingsMode.checkedRadioButtonId == R.id.rbSettingsPhoto
+                if (photoTabSelected) {
                     val selectedPhotoResolution =
                         if (rb48mp.isChecked && supports48mp) {
                             PhotoResolutionOption.MP_48
@@ -139,7 +164,10 @@ object SettingsSheetHelper {
                         }
                     val needsPhotoRebind = selectedPhotoResolution != current.photoResolution
                     settingsManager.update {
-                        it.copy(photoResolution = selectedPhotoResolution)
+                        it.copy(
+                            photoResolution = selectedPhotoResolution,
+                            performanceProfile = newPerf
+                        )
                     }
                     if (needsPhotoRebind) onRebindRequested()
                 } else {
@@ -169,13 +197,6 @@ object SettingsSheetHelper {
                     }
                 }
                 val newBitrate = minMbps + seekBitrate.progress
-                val newPerf = when (rgPerf.checkedRadioButtonId) {
-                    R.id.rbPerfFast -> PerformanceProfile.PERFORMANCE
-                    R.id.rbPerfCinematic -> PerformanceProfile.CINEMATIC
-                    R.id.rbPerfMax -> PerformanceProfile.MAXIMUM_QUALITY
-                    else -> PerformanceProfile.BALANCED
-                }
-
                 val needsRebind = newRes != current.resolution || newFps != current.targetFps
                 settingsManager.update {
                     it.copy(
