@@ -9,6 +9,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
@@ -16,6 +17,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceRequest
 import androidx.core.content.ContextCompat
 import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.stabilization.HorizonLockEngine
 import com.example.steadycam.stabilization.StabilizationEngine
 import com.example.steadycam.video.VideoRecordingEngine
 import java.nio.ByteBuffer
@@ -147,12 +149,43 @@ class GraphicsEngine(
     @Volatile
     private var loggedFrameTransform = false
 
+    // Camera and sensor timestamps can use either elapsed-realtime or
+    // monotonic time. Detect the camera's base once, then convert its frame
+    // timestamps into SensorEvent.timestamp's elapsed-realtime time base.
+    private var cameraTimestampClockResolved = false
+    private var cameraTimestampUsesElapsedRealtime = true
+
     @Volatile
     var displayContext: Context? = null
 
     // ---------------------------------------------------------
     // HELPERS
     // ---------------------------------------------------------
+
+    private fun cameraFrameTimestampForSensors(cameraTimestampNs: Long): Long {
+        if (cameraTimestampNs <= 0L) return SystemClock.elapsedRealtimeNanos()
+
+        val elapsedRealtimeNs = SystemClock.elapsedRealtimeNanos()
+        val monotonicNs = System.nanoTime()
+
+        if (!cameraTimestampClockResolved) {
+            cameraTimestampUsesElapsedRealtime =
+                kotlin.math.abs(elapsedRealtimeNs - cameraTimestampNs) <=
+                    kotlin.math.abs(monotonicNs - cameraTimestampNs)
+            cameraTimestampClockResolved = true
+            Log.i(
+                TAG,
+                "Camera timestamp clock: " +
+                    if (cameraTimestampUsesElapsedRealtime) "elapsedRealtime" else "monotonic"
+            )
+        }
+
+        return if (cameraTimestampUsesElapsedRealtime) {
+            cameraTimestampNs
+        } else {
+            cameraTimestampNs + (elapsedRealtimeNs - monotonicNs)
+        }
+    }
 
     // A 3x3 identity matrix, so the quad is never multiplied by zero.
     private fun setIdentity3(m: FloatArray) {
@@ -684,6 +717,7 @@ class GraphicsEngine(
                     TAG,
                     "SurfaceTexture matrix=${texMatrix.joinToString(prefix = "[", postfix = "]") { "%.4f".format(java.util.Locale.US, it) }}, " +
                         "CameraX crop size=${activeCameraCropSize.width}x${activeCameraCropSize.height}, " +
+                        "cameraRollSign=${HorizonLockEngine.cameraImageRollSign(isFrontCamera, texMatrix)}, " +
                         "camera=${activeCameraSize.width}x${activeCameraSize.height}, " +
                         "display=${displayWidth}x${displayHeight}, " +
                         "encoder=${encoderWidth}x${encoderHeight}"
@@ -705,10 +739,15 @@ class GraphicsEngine(
         // Start from identity so the frame is never multiplied by zero.
         setIdentity3(stabMatrix)
 
+        val sensorFrameTimestampNs = cameraFrameTimestampForSensors(frameTsNs)
+        val cameraRollSign =
+            HorizonLockEngine.cameraImageRollSign(isFrontCamera, texMatrix)
+
         stabilizationEngine.computeTransformMatrix(
-            frameTimestampNs = frameTsNs,
+            frameTimestampNs = sensorFrameTimestampNs,
             isFrontCamera = isFrontCamera,
-            outMatrix3 = stabMatrix
+            outMatrix3 = stabMatrix,
+            cameraRollSign = cameraRollSign
         )
 
         // Safety: a valid matrix never has 0 in the bottom-right cell.
