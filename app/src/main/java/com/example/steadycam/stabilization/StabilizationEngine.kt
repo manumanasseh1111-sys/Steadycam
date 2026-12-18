@@ -335,10 +335,9 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock intentionally keeps the sharp foreground at native
-        // 1.0x scale. The shader uses a co-rotating blurred background only in
-        // corners exposed by the full rotation. Other EIS modes retain their
-        // usual edge-safe crop.
+        // Horizon Lock keeps one coherent image at native 1.0x. Reflected edge
+        // extension fills only unavailable corners, without a second frame layer
+        // or digital crop of the foreground.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
             HORIZON_LOCK_NATIVE_SCALE
         } else {
@@ -374,26 +373,10 @@ class StabilizationEngine(
         // a diagonal safety crop, handles the corners exposed by a full rotation.
         const val HORIZON_LOCK_NATIVE_SCALE = 1f
 
-        /**
-         * Returns the background-only scale needed to keep a blurred copy of
-         * the same rotating frame available behind the native-scale foreground
-         * at every 360-degree angle. This scale never touches the sharp image.
-         */
-        fun computeHorizonLockBackgroundScale(aspectRatio: Float): Float {
-            val aspect = aspectRatio.coerceIn(0.25f, 4f)
-            val aspectScaleX = if (aspect >= 1f) aspect else 1f
-            val aspectScaleY = if (aspect >= 1f) 1f else 1f / aspect
-            val requiredX = sqrt(
-                1f + (aspectScaleY / aspectScaleX) * (aspectScaleY / aspectScaleX)
-            )
-            val requiredY = sqrt(
-                1f + (aspectScaleX / aspectScaleY) * (aspectScaleX / aspectScaleY)
-            )
-            // Convert the required foreground crop factor into a source-UV
-            // scale for the blurred background. The reciprocal keeps every
-            // background sample inside the camera frame at all roll angles.
-            // A small safety margin prevents sub-pixel gaps at diagonal edges.
-            return 1f / (max(requiredX, requiredY) + 0.01f)
+        /** Mirrors a normalized texture coordinate into [0, 1] for edge extension. */
+        fun mirrorExtendTextureCoordinate(coordinate: Float): Float {
+            val repeated = ((coordinate % 2f) + 2f) % 2f
+            return if (repeated <= 1f) repeated else 2f - repeated
         }
 
         /**
