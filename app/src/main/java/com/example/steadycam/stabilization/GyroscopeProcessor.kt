@@ -97,7 +97,7 @@ object GyroscopeMath {
         }
 
         val last = ordered.lastOrNull { it.timestampNs <= toNs }
-        if (last != null && toNs - last.timestampNs in 1..MAX_FINAL_HOLD_NS) {
+        if (last != null && toNs - last.timestampNs in 1L..MAX_FINAL_HOLD_NS) {
             val startNs = max(max(fromNs, last.timestampNs), coveredUntil)
             if (toNs > startNs) {
                 val dt = (toNs - startNs) / 1_000_000_000.0
