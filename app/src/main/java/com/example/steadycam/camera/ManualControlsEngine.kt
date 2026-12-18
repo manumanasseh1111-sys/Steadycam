@@ -65,31 +65,59 @@ object CameraZoomPresets {
     }
 
     /**
-     * Physical ultra-wide CameraX routes may have a fixed 1x digital range.
-     * Return to the logical parent when a preset moves back to 1x or above.
+     * Rear-camera preset routing. The OnePlus 9R exposes main/auxiliary modules
+     * as separate camera IDs, so normal zoom presets should use the main module
+     * (OIS + highest available photo resolution) and apply digital zoom there.
      */
-    fun shouldReturnToMainCameraForPreset(
-        activePhysicalCameraId: String?,
-        activeOpticalFactor: Float,
-        activeZoomRatio: Float,
-        requestedRatio: Float
-    ): Boolean {
-        val activeIsUltraWide = activePhysicalCameraId != null ||
-            (activeOpticalFactor.isFinite() && activeOpticalFactor <= 0.8f) ||
-            (activeZoomRatio.isFinite() && activeZoomRatio <= 0.7f)
-        return activeIsUltraWide && requestedRatio >= 0.8f
+    fun bestMainRearLens(lenses: List<CameraLensInfo>): CameraLensInfo? {
+        val rear = lenses.filterNot { it.isFront }
+        val standaloneRear = rear.filter { it.physicalCameraId == null }
+        val candidates = standaloneRear.ifEmpty { rear }
+        return candidates.maxWithOrNull(
+            compareBy<CameraLensInfo> { it.supportsOis }
+                .thenBy { lens ->
+                    maxOf(
+                        lens.maximumResolutionPhotoSizes.maxOfOrNull {
+                            it.width.toLong() * it.height.toLong()
+                        } ?: 0L,
+                        lens.supportedPhotoSizes.maxOfOrNull {
+                            it.width.toLong() * it.height.toLong()
+                        } ?: 0L
+                    )
+                }
+                .thenBy { it.supportsUltraHighResolutionSensor }
+        )
+    }
+
+    fun compareMainRearLensPriority(
+        firstSupportsOis: Boolean,
+        firstPhotoPixels: Long,
+        secondSupportsOis: Boolean,
+        secondPhotoPixels: Long
+    ): Int {
+        val stabilizationPriority = firstSupportsOis.compareTo(secondSupportsOis)
+        return if (stabilizationPriority != 0) {
+            stabilizationPriority
+        } else {
+            firstPhotoPixels.compareTo(secondPhotoPixels)
+        }
     }
 
     fun bestLensForPreset(lenses: List<CameraLensInfo>, requestedRatio: Float): CameraLensInfo? {
+        // 1x and above presets are digital crops from the main rear camera.
+        // Do not let a mislabeled auxiliary camera become the "best" route
+        // merely because its reported optical factor sorts below the request.
+        if (requestedRatio >= 0.8f) return bestMainRearLens(lenses)
+
         val rear = lenses.filterNot { it.isFront }
         val compatibleOpticalLenses = rear.filter {
             opticalFactor(it) <= requestedRatio + 0.01f
         }
-        if (requestedRatio < 0.8f && compatibleOpticalLenses.isEmpty()) return null
+        if (compatibleOpticalLenses.isEmpty()) return null
         return compatibleOpticalLenses.maxWithOrNull(
             compareBy<CameraLensInfo> { opticalFactor(it) }
                 .thenBy { if (it.physicalCameraId != null) 1 else 0 }
-        ) ?: rear.minByOrNull { abs(opticalFactor(it) - requestedRatio) }
+        )
     }
 }
 
