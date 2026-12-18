@@ -11,7 +11,6 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
-import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
 import android.util.Rational
@@ -122,9 +121,6 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 val surfaceTextureSizes = runCatching {
                     map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
-                }.getOrDefault(emptyList())
-                val mediaRecorderSizes = runCatching {
-                    map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
                 // SteadyCam's camera input is a CameraX Preview Surface backed by
                 // SurfaceTexture. MediaRecorder-only sizes cannot be used by this GL path.
