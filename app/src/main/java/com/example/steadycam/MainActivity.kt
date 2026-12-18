@@ -795,8 +795,14 @@ class MainActivity : AppCompatActivity() {
         }
         val crop = stabilizationEngine.currentCropPercent
         val aiCount = aiEngine.results.value.subjects.size
+        val actualCameraFps = m.telemetry.liveFrameDurationNs
+            ?.takeIf { it > 0L }
+            ?.let { 1_000_000_000f / it.toFloat() }
+        val fpsText = actualCameraFps?.let {
+            String.format(java.util.Locale.US, "CAM %.1f FPS", it)
+        } ?: "CAM FPS --"
         binding.tvTelemetryStrip.text =
-            "ISO $isoText  •  $shutText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
+            "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
         binding.btnAeModeToggle.text = if (m.isAutoExposure) "AE: AUTO" else "AE: MANUAL"
