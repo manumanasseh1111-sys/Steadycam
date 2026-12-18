@@ -473,10 +473,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.seekStabStrength.setOnSeekBarChangeListener(simpleSeekListener { p, fromUser ->
             if (!fromUser) return@simpleSeekListener
-            val s = (p / 100f).coerceIn(0.1f, 1f)
-            stabilizationEngine.strength = s
-            binding.tvStabStrength.text = "Stabilization Strength: $p%"
-            settingsManager.update { it.copy(stabilizationStrength = s) }
+            val percent = p.coerceIn(10, 100)
+            val strength = percent / 100f
+            stabilizationEngine.strength = strength
+            settingsManager.update { it.copy(stabilizationStrength = strength) }
         })
 
         binding.switchAiTracking.setOnCheckedChangeListener { _, checked ->
@@ -514,13 +514,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun rebu    private fun stabilizationModeUnavailableReason(mode: StabilizationMode): String? {
+        val lens = cameraEngine.getActiveLens()
+        return when (mode) {
+            StabilizationMode.OFF -> null
+            StabilizationMode.HARDWARE_ONLY -> {
+                if (lens?.supportsOis != true && lens?.supportsDeviceEis != true) {
+                    "This camera lens does not advertise OIS or device EIS."
+                } else {
+                    null
+                }
+            }
+            StabilizationMode.GYRO_CINEMATIC -> {
+                if (!gyroProcessor.hasGyroscope) {
+                    "Gyro EIS requires a gyroscope sensor."
+                } else {
+                    null
+                }
+            }
+            StabilizationMode.HORIZON_LEVEL,
+            StabilizationMode.HORIZON_LOCK -> {
+                val hasAbsoluteOrientation = gyroProcessor.hasHorizonOrientation
+                val hasFallbackFusion = gyroProcessor.hasGyroscope && gyroProcessor.hasAccelerometer
+                if (!hasAbsoluteOrientation && !hasFallbackFusion) {
+                    "Horizon correction requires a rotation-vector sensor, or both gyroscope and accelerometer."
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun stabilizationSensorSummary(): String {
+        val sensors = buildList {
+            if (gyroProcessor.hasGyroscope) add("Gyroscope")
+            if (gyroProcessor.hasAccelerometer) add("Accelerometer")
+            if (gyroProcessor.hasHorizonOrientation) add("Rotation vector")
+        }
+        return sensors.takeIf { it.isNotEmpty() }?.joinToString(" + ") ?: "No motion sensors detected"
+    }
+
     private fun rebuildStabModeButtons() {
         binding.stabModesRow.removeAllViews()
         val current = settingsManager.state.value.stabilizationMode
         for (mode in StabilizationMode.entries) {
+            val unavailableReason = stabilizationModeUnavailableReason(mode)
             val chip = TextView(this).apply {
                 text = mode.label
                 textSize = 11f
+                alpha = if (unavailableReason == null) 1f else 0.42f
                 setPadding(24, 12, 24, 12)
                 setBackgroundResource(R.drawable.bg_pill_glass)
                 setTextColor(
@@ -535,15 +577,24 @@ class MainActivity : AppCompatActivity() {
                 ).apply { marginEnd = 12 }
                 layoutParams = lp
                 setOnClickListener {
-                    if (mode != StabilizationMode.OFF && mode != StabilizationMode.HARDWARE_ONLY && !gyroProcessor.hasGyroscope) {
+                    if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
                         Toast.makeText(
                             this@MainActivity,
-                            "Gyroscope unavailable; falling back to Hardware OIS/EIS.",
+                            "Stop recording before changing stabilization mode.",
                             Toast.LENGTH_SHORT
                         ).show()
                         return@setOnClickListener
                     }
+
+                    val reason = stabilizationModeUnavailableReason(mode)
+                    if (reason != null) {
+                        Toast.makeText(this@MainActivity, reason, Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
+
                     val previousMode = settingsManager.state.value.stabilizationMode
+                    if (mode == previousMode) return@setOnClickListener
+
                     val needsRebind = (mode == StabilizationMode.HARDWARE_ONLY) !=
                         (previousMode == StabilizationMode.HARDWARE_ONLY)
 
@@ -551,26 +602,21 @@ class MainActivity : AppCompatActivity() {
                     settingsManager.update { it.copy(stabilizationMode = mode) }
 
                     var lensChanged = false
-                    if (videoRecordingEngine.state.value.status == RecordingStatus.IDLE) {
-                        if (mode == StabilizationMode.HORIZON_LOCK &&
-                            previousMode != StabilizationMode.HORIZON_LOCK
-                        ) {
-                            lensChanged = switchToWidestRearLensForHorizonLock()
-                        } else if (
-                            previousMode == StabilizationMode.HORIZON_LOCK &&
-                            mode != StabilizationMode.HORIZON_LOCK
-                        ) {
-                            lensChanged = restoreLensAfterHorizonLock()
-                        }
+                    if (mode == StabilizationMode.HORIZON_LOCK &&
+                        previousMode != StabilizationMode.HORIZON_LOCK
+                    ) {
+                        lensChanged = switchToWidestRearLensForHorizonLock()
+                    } else if (
+                        previousMode == StabilizationMode.HORIZON_LOCK &&
+                        mode != StabilizationMode.HORIZON_LOCK
+                    ) {
+                        lensChanged = restoreLensAfterHorizonLock()
                     }
 
                     rebuildStabModeButtons()
-                    if (
-                        needsRebind &&
-                        !lensChanged &&
-                        videoRecordingEngine.state.value.status == RecordingStatus.IDLE
-                    ) {
+                    if (needsRebind && !lensChanged) {
                         cameraEngine.bindCamera(this@MainActivity, settingsManager.state.value)
+                        updateActiveLensMeta()
                     }
                 }
             }
@@ -578,8 +624,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Full 360-degree horizon lock needs a large safety crop. Following the
+360-degree horizon lock needs a large safety crop. Following the
      * HorizonCam reference implementation, prefer the widest rear lens so the
      * crop removes less of the scene relative to the main camera.
      */
