@@ -872,9 +872,8 @@ class MainActivity : AppCompatActivity() {
             append("\nSensors: ${stabilizationSensorSummary()}")
             if (unavailableReason != null) append("\nUnavailable: $unavailableReason")
             if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
-                append("\nUses angle-aware crop to keep one coherent frame through full rotation.")
+                append("\nUses a constant diagonal-safe crop to keep the frame filled through all 360° rotations. The field of view is narrower.")
             }
-            append("\nPreview crop: ${stabilizationEngine.currentCropPercent}%")
         }
         performanceManager.setProfile(s.performanceProfile)
     }
