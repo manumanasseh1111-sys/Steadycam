@@ -282,7 +282,9 @@ class StabilizationEngine(
             if (dt <= 0f) return currentRoll
 
             val timeConstant = timeConstantSeconds.coerceIn(0.02f, 0.5f)
-            val alpha = (1f - exp(-dt / timeConstant)).coerceIn(0f, 1f)
+            val alpha = (
+                1.0 - exp(-dt.toDouble() / timeConstant.toDouble())
+            ).toFloat().coerceIn(0f, 1f)
             val delta = HorizonLockEngine.normalizeAngleRad(targetRoll - currentRoll)
             return HorizonLockEngine.normalizeAngleRad(currentRoll + delta * alpha)
         }
