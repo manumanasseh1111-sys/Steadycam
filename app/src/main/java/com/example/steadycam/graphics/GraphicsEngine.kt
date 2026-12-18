@@ -747,7 +747,8 @@ class GraphicsEngine(
             frameTimestampNs = sensorFrameTimestampNs,
             isFrontCamera = isFrontCamera,
             outMatrix3 = stabMatrix,
-            cameraRollSign = cameraRollSign
+            cameraRollSign = cameraRollSign,
+            cameraTextureMatrix = combinedCameraTextureMatrix
         )
 
         // Safety: a valid matrix never has 0 in the bottom-right cell.
