@@ -126,7 +126,9 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 // Do not treat a global AE 60-fps range as proof that every
                 // SurfaceTexture resolution can sustain 60 fps. Check the
                 // actual PRIVATE/SurfaceTexture stream's minimum frame duration.
-                val has60FpsAeRange = fpsRanges.any { it.upper >= 60 }
+                val has60FpsAeRange = fpsRanges.any {
+                    it.lower <= 60 && it.upper >= 60
+                }
                 val supported60FpsSizes = if (has60FpsAeRange && map != null) {
                     videoSizes.filter { size ->
                         val minFrameDurationNs = runCatching {
