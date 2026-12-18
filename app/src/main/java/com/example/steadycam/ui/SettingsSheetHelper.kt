@@ -104,11 +104,12 @@ object SettingsSheetHelper {
         AlertDialog.Builder(context)
             .setView(view)
             .setPositiveButton("Apply") { _, _ ->
-                var newRes = when (rgRes.checkedRadioButtonId) {
+                val requestedRes = when (rgRes.checkedRadioButtonId) {
                     R.id.rb4k -> VideoResolutionOption.UHD_4K
                     R.id.rb720p -> VideoResolutionOption.HD_720P
                     else -> VideoResolutionOption.FHD_1080P
                 }
+                var newRes = requestedRes
                 val wants60 = rgFps.checkedRadioButtonId == R.id.rb60fps && any60Fps
                 val newFps = if (wants60) 60 else 30
 
@@ -147,12 +148,7 @@ object SettingsSheetHelper {
                         performanceProfile = newPerf
                     )
                 }
-                if (wants60 && newRes != when (rgRes.checkedRadioButtonId) {
-                        R.id.rb4k -> VideoResolutionOption.UHD_4K
-                        R.id.rb720p -> VideoResolutionOption.HD_720P
-                        else -> VideoResolutionOption.FHD_1080P
-                    }
-                ) {
+                if (wants60 && newRes != requestedRes) {
                     Toast.makeText(
                         context,
                         "This camera supports 60 FPS at a lower resolution. Resolution adjusted automatically.",
