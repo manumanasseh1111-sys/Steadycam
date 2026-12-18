@@ -319,15 +319,23 @@ class VideoRecordingEngine(
                 setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                if (encoderCaps?.isBitrateModeSupported(
+                // Prefer VBR when the hardware encoder supports it. At the
+                // same average bitrate, VBR can spend more bits on complex motion
+                // and fine detail instead of wasting them on easy/static frames.
+                val bitrateMode = when {
+                    encoderCaps?.isBitrateModeSupported(
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                    ) == true -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                    encoderCaps?.isBitrateModeSupported(
                         MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                    ) == true
-                ) {
-                    setInteger(
-                        MediaFormat.KEY_BITRATE_MODE,
-                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                    )
+                    ) == true -> MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    else -> null
                 }
+                bitrateMode?.let {
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, it)
+                }
+                // Mark this surface encoder as a real-time camera workload.
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
             }
 
             val codec: MediaCodec = try {
