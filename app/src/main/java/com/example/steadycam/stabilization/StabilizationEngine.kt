@@ -308,17 +308,23 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock must keep one coherent camera image through a full
-        // 360-degree roll. Scale only as much as the current angle requires:
-        // this prevents uncovered corners without applying the worst-case
-        // diagonal crop even when the phone is perfectly level.
-        // Horizon modes are roll-only, so translational shift remains zero.
-        val scale = computeCropScaleForTransform(
-            rotationRad = corrRollRad,
-            shiftX = tx,
-            shiftY = ty,
-            aspectRatio = aspectRatio
-        )
+        // A true 360-degree lock needs a constant crop for every possible
+        // roll angle. A per-frame crop would make the scene zoom in and out
+        // while the phone rotates. The fixed diagonal-safe scale keeps framing
+        // stable and guarantees the sharp foreground covers the preview.
+        val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+            computeCropScaleForFullHorizonLock(
+                maxShiftUv = 0f,
+                aspectRatio = aspectRatio
+            )
+        } else {
+            computeCropScaleForTransform(
+                rotationRad = corrRollRad,
+                shiftX = tx,
+                shiftY = ty,
+                aspectRatio = aspectRatio
+            )
+        }
         currentCropPercent = (((scale - 1f) / scale) * 100f).toInt().coerceIn(0, 65)
 
         val invScale = 1f / scale
