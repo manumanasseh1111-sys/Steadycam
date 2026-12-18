@@ -55,39 +55,68 @@ class PhotoCaptureEngine(
             executor,
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
+                    val jpegBytes: ByteArray
+                    val rotationDeg: Int
+                    try {
+                        jpegBytes = extractJpegBytes(image)
+                        rotationDeg = image.imageInfo.rotationDegrees
+                    } finally {
+                        image.close()
+                    }
+
                     ioScope.launch(Dispatchers.Default) {
+                        var workBitmap: Bitmap? = null
                         try {
-                            val jpegBytes = extractJpegBytes(image)
-                            val rotationDeg = image.imageInfo.rotationDegrees
-                            image.close()
-
-                            val bitmapRaw = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-                                ?: error("Failed to decode captured JPEG")
-                            val orientedBitmap = rotateAndMirrorIfNeeded(
-                                bitmapRaw,
-                                rotationDeg,
-                                isFrontCamera
-                            )
-                            if (orientedBitmap !== bitmapRaw) {
-                                bitmapRaw.recycle()
-                            }
-
                             val timestamp = System.currentTimeMillis()
-                            val originalUri = galleryManager.savePhotoBitmap(
-                                bitmap = orientedBitmap,
-                                displayName = "SC_ORIG_$timestamp.jpg",
-                                isProcessedVersion = false,
-                                lutTitle = null
-                            )
-
                             val needsColorGrade = activeLut != null || !colorParams.isIdentity()
                             val needsProcessing = needsColorGrade || aiEnhanceEnabled
 
+                            // Keep the rear-camera original as the exact JPEG produced
+                            // by CameraX. Decoding and recompressing it again softens detail.
+                            val originalUri = if (!isFrontCamera) {
+                                galleryManager.savePhotoJpegBytes(
+                                    jpegBytes = jpegBytes,
+                                    displayName = "SC_ORIG_$timestamp.jpg",
+                                    orientationDegrees = rotationDeg
+                                )
+                            } else {
+                                null
+                            }
+
+                            // Decode only when processing is requested, or when the
+                            // front-camera image must be mirrored for the saved original.
+                            if (needsProcessing || isFrontCamera) {
+                                val bitmapRaw = BitmapFactory.decodeByteArray(
+                                    jpegBytes,
+                                    0,
+                                    jpegBytes.size
+                                ) ?: error("Failed to decode captured JPEG")
+                                workBitmap = rotateAndMirrorIfNeeded(
+                                    bitmapRaw,
+                                    rotationDeg,
+                                    isFrontCamera
+                                )
+                                if (workBitmap !== bitmapRaw) bitmapRaw.recycle()
+                            }
+
+                            val finalOriginalUri = if (isFrontCamera) {
+                                galleryManager.savePhotoBitmap(
+                                    bitmap = workBitmap ?: error("Front-camera bitmap unavailable"),
+                                    displayName = "SC_ORIG_$timestamp.jpg",
+                                    isProcessedVersion = false,
+                                    lutTitle = null
+                                )
+                            } else {
+                                originalUri
+                            }
+
                             var processedUri: Uri? = null
                             if (needsProcessing) {
+                                val sourceBitmap = workBitmap
+                                    ?: error("Photo bitmap unavailable for processing")
                                 val enhancedParams = if (aiEnhanceEnabled) {
                                     val analysis = imageEnhancementEngine.analyzeAndEnhanceParams(
-                                        orientedBitmap,
+                                        sourceBitmap,
                                         colorParams
                                     )
                                     analysis.adjustedParams
@@ -96,7 +125,7 @@ class PhotoCaptureEngine(
                                 }
 
                                 val processedBitmap = photoProcessingEngine.processBitmap(
-                                    source = orientedBitmap,
+                                    source = sourceBitmap,
                                     lut = activeLut,
                                     params = enhancedParams
                                 )
@@ -115,17 +144,16 @@ class PhotoCaptureEngine(
                                     isProcessedVersion = true,
                                     lutTitle = activeLut?.title ?: if (aiEnhanceEnabled) "AI Enhanced" else "Graded"
                                 )
-                                if (processedBitmap !== orientedBitmap) {
-                                    processedBitmap.recycle()
-                                }
+                                if (processedBitmap !== sourceBitmap) processedBitmap.recycle()
                             }
 
-                            orientedBitmap.recycle()
+                            workBitmap?.recycle()
+                            workBitmap = null
 
                             onComplete(
                                 Result.success(
                                     PhotoCaptureResult(
-                                        originalUri = originalUri,
+                                        originalUri = finalOriginalUri,
                                         processedUri = processedUri,
                                         wasProcessed = needsProcessing,
                                         aiEnhanced = aiEnhanceEnabled
@@ -133,7 +161,7 @@ class PhotoCaptureEngine(
                                 )
                             )
                         } catch (t: Throwable) {
-                            runCatching { image.close() }
+                            workBitmap?.recycle()
                             Log.e(TAG, "Photo processing failed", t)
                             onComplete(Result.failure(t))
                         }
