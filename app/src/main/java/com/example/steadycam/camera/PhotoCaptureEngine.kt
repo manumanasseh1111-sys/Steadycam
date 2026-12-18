@@ -26,7 +26,9 @@ data class PhotoCaptureResult(
     val originalUri: Uri?,
     val processedUri: Uri?,
     val wasProcessed: Boolean,
-    val aiEnhanced: Boolean
+    val aiEnhanced: Boolean,
+    val capturedWidth: Int,
+    val capturedHeight: Int
 )
 
 /**
@@ -57,9 +59,13 @@ class PhotoCaptureEngine(
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val jpegBytes: ByteArray
                     val rotationDeg: Int
+                    val capturedWidth: Int
+                    val capturedHeight: Int
                     try {
                         jpegBytes = extractJpegBytes(image)
                         rotationDeg = image.imageInfo.rotationDegrees
+                        capturedWidth = if (rotationDeg % 180 != 0) image.height else image.width
+                        capturedHeight = if (rotationDeg % 180 != 0) image.width else image.height
                     } finally {
                         image.close()
                     }
@@ -156,7 +162,9 @@ class PhotoCaptureEngine(
                                         originalUri = finalOriginalUri,
                                         processedUri = processedUri,
                                         wasProcessed = needsProcessing,
-                                        aiEnhanced = aiEnhanceEnabled
+                                        aiEnhanced = aiEnhanceEnabled,
+                                        capturedWidth = capturedWidth,
+                                        capturedHeight = capturedHeight
                                     )
                                 )
                             )
