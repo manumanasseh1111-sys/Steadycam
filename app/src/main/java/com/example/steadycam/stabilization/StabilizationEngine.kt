@@ -304,14 +304,12 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // A true 360-degree lock must reserve enough source image for the
-        // worst possible roll angle. Recomputing crop from the current angle
-        // causes visible zoom breathing as the phone rotates.
+        // Horizon Lock keeps the source scale at 1.0 so it does not digitally
+        // zoom the scene and throw away sensor detail. The GL shader fills the
+        // uncovered corners with a softly blurred copy of the unwarped frame.
+        // Other EIS modes retain edge-safe crop compensation.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            computeCropScaleForFullHorizonLock(
-                maxShiftUv = 0f,
-                aspectRatio = aspectRatio
-            )
+            1f
         } else {
             computeCropScaleForTransform(
                 rotationRad = corrRollRad,
