@@ -93,12 +93,15 @@ object SettingsSheetHelper {
         val rb1080 = view.findViewById<RadioButton>(R.id.rb1080p)
         val rb720 = view.findViewById<RadioButton>(R.id.rb720p)
 
-        val encoderCan4k = if (current.useHevc) {
-            report?.encoder?.hevcSupports4k60 == true
-        } else if (current.targetFps >= 60) {
-            report?.encoder?.avcSupports4k60 == true
-        } else {
-            report?.encoder?.avcSupports4k30 == true
+        val encoderCan4k = when {
+            current.useHevc && current.targetFps >= 60 ->
+                report?.encoder?.hevcSupports4k60 == true
+            current.useHevc ->
+                report?.encoder?.hevcSupports4k30 == true
+            current.targetFps >= 60 ->
+                report?.encoder?.avcSupports4k60 == true
+            else ->
+                report?.encoder?.avcSupports4k30 == true
         }
         val can4k = activeLens?.supports4k == true && encoderCan4k
         rb4k.text = if (can4k) "4K UHD" else "4K (Unavailable)"
@@ -114,16 +117,22 @@ object SettingsSheetHelper {
         val rb30 = view.findViewById<RadioButton>(R.id.rb30fps)
         val rb60 = view.findViewById<RadioButton>(R.id.rb60fps)
         val sixtyFpsSizes = activeLens?.supported60FpsSizes.orEmpty().filter { size ->
-            val is4k = maxOf(size.width, size.height) >= 3840 &&
-                minOf(size.width, size.height) >= 2160
+            val longSide = maxOf(size.width, size.height)
+            val shortSide = minOf(size.width, size.height)
+            val is4k = longSide >= 3840 && shortSide >= 2160
+            val is1080p = longSide >= 1920 && shortSide >= 1080
             if (current.useHevc) {
-                if (is4k) report?.encoder?.hevcSupports4k60 == true
-                else report?.encoder?.hevcSupports1080p60 == true ||
-                    report?.encoder?.hevcSupports4k60 == true
+                when {
+                    is4k -> report?.encoder?.hevcSupports4k60 == true
+                    is1080p -> report?.encoder?.hevcSupports1080p60 == true
+                    else -> report?.encoder?.hevcSupports720p60 == true
+                }
             } else {
-                if (is4k) report?.encoder?.avcSupports4k60 == true
-                else report?.encoder?.avcSupports1080p60 == true ||
-                    report?.encoder?.avcSupports4k60 == true
+                when {
+                    is4k -> report?.encoder?.avcSupports4k60 == true
+                    is1080p -> report?.encoder?.avcSupports1080p60 == true
+                    else -> report?.encoder?.avcSupports720p60 == true
+                }
             }
         }
         val any60Fps = sixtyFpsSizes.isNotEmpty()
@@ -297,8 +306,8 @@ object SettingsSheetHelper {
             appendLine("Device: ${report.deviceModel}")
             appendLine("SoC: ${report.hardwareSoC} | RAM: ${report.totalRamMb} MB | GLES ${report.glEsVersion}")
             appendLine("Sensors: Gyro=${report.sensors.hasGyroscope}, Accel=${report.sensors.hasAccelerometer}")
-            appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, 1080p60=${report.encoder.avcSupports1080p60}")
-            appendLine("          HEVC 4K60=${report.encoder.hevcSupports4k60}, 1080p60=${report.encoder.hevcSupports1080p60}")
+            appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, 1080p60=${report.encoder.avcSupports1080p60}, 720p60=${report.encoder.avcSupports720p60}")
+            appendLine("          HEVC 4K30=${report.encoder.hevcSupports4k30}, 4K60=${report.encoder.hevcSupports4k60}, 1080p60=${report.encoder.hevcSupports1080p60}, 720p60=${report.encoder.hevcSupports720p60}")
             appendLine("Negotiated CameraX preview stream=${actualPreviewResolution?.let { "${it.width}x${it.height}" } ?: "not bound"}")
             if (lens != null) {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
