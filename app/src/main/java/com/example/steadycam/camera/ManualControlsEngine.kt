@@ -50,7 +50,12 @@ object CameraZoomPresets {
         ratios.indices.minByOrNull { abs(ratios[it] - ratio) } ?: 1
 
     fun opticalFactor(lens: CameraLensInfo?): Float =
-        opticalFactorFromLabel(lens?.label.orEmpty())
+        opticalFactorForLens(lens?.opticalZoomFactor, lens?.label.orEmpty())
+
+    fun opticalFactorForLens(metadataFactor: Float?, label: String): Float =
+        metadataFactor
+            ?.takeIf { it.isFinite() && it in 0.1f..10f }
+            ?: opticalFactorFromLabel(label)
 
     fun opticalFactorFromLabel(label: String): Float {
         val match = Regex("""(?i)(\d+(?:\.\d+)?)x""").find(label) ?: return 1f
@@ -65,8 +70,10 @@ object CameraZoomPresets {
             opticalFactor(it) <= requestedRatio + 0.01f
         }
         if (requestedRatio < 0.8f && compatibleOpticalLenses.isEmpty()) return null
-        return compatibleOpticalLenses.maxByOrNull { opticalFactor(it) }
-            ?: rear.minByOrNull { abs(opticalFactor(it) - requestedRatio) }
+        return compatibleOpticalLenses.maxWithOrNull(
+            compareBy<CameraLensInfo> { opticalFactor(it) }
+                .thenBy { if (it.physicalCameraId != null) 1 else 0 }
+        ) ?: rear.minByOrNull { abs(opticalFactor(it) - requestedRatio) }
     }
 }
 
