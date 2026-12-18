@@ -3,6 +3,7 @@ package com.example.steadycam
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -944,7 +945,18 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecording() {
         val s = settingsManager.state.value
         val lens = cameraEngine.getActiveLens()
-        val size: Size = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+        val requestedSize: Size = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+        val actualSize = cameraEngine.getBoundPreviewResolution()
+        val size = actualSize ?: requestedSize
+        if (actualSize != null &&
+            actualSize.width * actualSize.height < requestedSize.width * requestedSize.height
+        ) {
+            Toast.makeText(
+                this,
+                "Camera negotiated ${actualSize.width}x${actualSize.height}; recording at the actual camera resolution.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         // Encode using the codec's conventional landscape dimensions (e.g.
         // 3840x2160). For portrait capture, rotate the GL output into that buffer
         // and mark the MP4 with a 90-degree orientation hint. This avoids asking
