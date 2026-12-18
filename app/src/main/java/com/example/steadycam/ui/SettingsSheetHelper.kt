@@ -2,11 +2,13 @@ package com.example.steadycam.ui
 
 import android.app.AlertDialog
 import android.content.Context
+import android.util.Size
 import android.view.LayoutInflater
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import com.example.steadycam.R
 import com.example.steadycam.camera.CameraLensInfo
 import com.example.steadycam.camera.DeviceCapabilityReport
@@ -49,10 +51,23 @@ object SettingsSheetHelper {
         val rgFps = view.findViewById<RadioGroup>(R.id.rgFps)
         val rb30 = view.findViewById<RadioButton>(R.id.rb30fps)
         val rb60 = view.findViewById<RadioButton>(R.id.rb60fps)
-        val can60 = activeLens?.supports60Fps == true
-        rb60.text = if (can60) "60 FPS" else "60 FPS (Unavail)"
-        rb60.isEnabled = can60
-        if (current.targetFps == 60 && can60) rb60.isChecked = true else rb30.isChecked = true
+        val sixtyFpsSizes = activeLens?.supported60FpsSizes.orEmpty()
+        val any60Fps = sixtyFpsSizes.isNotEmpty()
+        val selectedResolution = current.resolution
+        val requestedSize = Size(selectedResolution.width, selectedResolution.height)
+        val resolvedCurrentSize = resolveRequestedStreamSize(activeLens, requestedSize)
+        val can60AtCurrentResolution =
+            resolvedCurrentSize != null && sixtyFpsSizes.any {
+                it.width == resolvedCurrentSize.width && it.height == resolvedCurrentSize.height
+            }
+
+        rb60.text = when {
+            can60AtCurrentResolution -> "60 FPS"
+            any60Fps -> "60 FPS (auto lower resolution)"
+            else -> "60 FPS (Unavailable)"
+        }
+        rb60.isEnabled = any60Fps
+        if (current.targetFps == 60 && any60Fps) rb60.isChecked = true else rb30.isChecked = true
 
         val switchHevc = view.findViewById<SwitchMaterial>(R.id.switchHevc)
         switchHevc.isEnabled = report?.encoder?.hevcSupported == true
@@ -89,12 +104,30 @@ object SettingsSheetHelper {
         AlertDialog.Builder(context)
             .setView(view)
             .setPositiveButton("Apply") { _, _ ->
-                val newRes = when (rgRes.checkedRadioButtonId) {
+                var newRes = when (rgRes.checkedRadioButtonId) {
                     R.id.rb4k -> VideoResolutionOption.UHD_4K
                     R.id.rb720p -> VideoResolutionOption.HD_720P
                     else -> VideoResolutionOption.FHD_1080P
                 }
-                val newFps = if (rgFps.checkedRadioButtonId == R.id.rb60fps && can60) 60 else 30
+                val wants60 = rgFps.checkedRadioButtonId == R.id.rb60fps && any60Fps
+                val newFps = if (wants60) 60 else 30
+
+                if (wants60 && !can60AtCurrentResolution) {
+                    val targetArea = newRes.width.toLong() * newRes.height
+                    val best60Size = sixtyFpsSizes
+                        .filter { it.width.toLong() * it.height <= targetArea }
+                        .maxByOrNull { it.width.toLong() * it.height }
+                        ?: sixtyFpsSizes.minByOrNull { it.width.toLong() * it.height }
+
+                    if (best60Size != null) {
+                        val bestArea = best60Size.width.toLong() * best60Size.height
+                        newRes = when {
+                            bestArea >= 3840L * 2160L -> VideoResolutionOption.UHD_4K
+                            bestArea >= 1920L * 1080L -> VideoResolutionOption.FHD_1080P
+                            else -> VideoResolutionOption.HD_720P
+                        }
+                    }
+                }
                 val newBitrate = minMbps + seekBitrate.progress
                 val newPerf = when (rgPerf.checkedRadioButtonId) {
                     R.id.rbPerfFast -> PerformanceProfile.PERFORMANCE
@@ -114,10 +147,45 @@ object SettingsSheetHelper {
                         performanceProfile = newPerf
                     )
                 }
+                if (wants60 && newRes != when (rgRes.checkedRadioButtonId) {
+                        R.id.rb4k -> VideoResolutionOption.UHD_4K
+                        R.id.rb720p -> VideoResolutionOption.HD_720P
+                        else -> VideoResolutionOption.FHD_1080P
+                    }
+                ) {
+                    Toast.makeText(
+                        context,
+                        "This camera supports 60 FPS at a lower resolution. Resolution adjusted automatically.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
                 if (needsRebind) onRebindRequested()
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun resolveRequestedStreamSize(
+        lens: CameraLensInfo?,
+        requested: Size
+    ): Size? {
+        val supported = lens?.supportedVideoSizes.orEmpty()
+        if (supported.isEmpty()) return null
+
+        return supported.firstOrNull {
+            it.width == requested.width && it.height == requested.height
+        } ?: supported
+            .filter {
+                it.width <= requested.width && it.height <= requested.height
+            }
+            .maxByOrNull {
+                it.width.toLong() * it.height
+            } ?: supported.minByOrNull {
+                kotlin.math.abs(
+                    it.width.toLong() * it.height -
+                        requested.width.toLong() * requested.height
+                )
+            }
     }
 
     private fun buildHardwareSummary(
@@ -134,6 +202,8 @@ object SettingsSheetHelper {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
+                appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
+                appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
                 appendLine("  ISO=${lens.isoRange}, ExpNs=${lens.exposureTimeRangeNs}")
             }
         }.trim()
