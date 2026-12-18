@@ -334,7 +334,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnStabPill.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
 
         // Reference-inspired quick controls reuse the existing camera settings and engines.
-        binding.btnQuickLock.setOnClickListener { binding.btnAeLock.performClick() }
+        binding.btnQuickLock.setOnClickListener {
+            manualControlsEngine.update { it.copy(aeLocked = !it.aeLocked) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        }
         binding.btnQuickLevel.setOnClickListener {
             binding.switchHorizonUi.isChecked = !binding.switchHorizonUi.isChecked
         }
@@ -930,7 +933,7 @@ class MainActivity : AppCompatActivity() {
         val longSide = maxOf(resolvedSize.width, resolvedSize.height)
         val shortSide = minOf(resolvedSize.width, resolvedSize.height)
         val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
-        binding.btnResFpsPill.text = "$resShort\\n${s.targetFps} FPS"
+        binding.btnResFpsPill.text = "$resShort\n${s.targetFps} FPS"
 
         binding.btnStabPill.text = when (s.stabilizationMode) {
             StabilizationMode.OFF -> "OFF"
