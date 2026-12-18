@@ -146,8 +146,11 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 // Do not treat a global AE 60-fps range as proof that every
                 // SurfaceTexture resolution can sustain 60 fps. Check the
                 // actual PRIVATE/SurfaceTexture stream's minimum frame duration.
+                // A variable 30-60 range only allows up to 60; AE may still
+                // choose 30 in low light. Advertise guaranteed 60 only when the
+                // camera exposes a fixed 60-60 range.
                 val has60FpsAeRange = fpsRanges.any {
-                    it.lower <= 60 && it.upper >= 60
+                    it.lower == 60 && it.upper == 60
                 }
                 // 60 FPS is enabled only for PRIVATE/SurfaceTexture outputs,
                 // because that is the actual source surface used by SteadyCam's
@@ -160,10 +163,9 @@ class CameraCapabilitiesDetector(private val context: Context) {
                         val minFrameDurationNs = runCatching {
                             map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
                         }.getOrDefault(Long.MAX_VALUE)
-                        minFrameDurationNs == 0L ||
-                            // Allow the one-nanosecond rounding difference at 60 Hz
-                            // plus a small HAL timing tolerance (16.7 ms ~= 59.88 fps).
-                            minFrameDurationNs <= 16_700_000L
+                        // A zero/unknown duration is not proof of 60 fps.
+                        // Allow a small rounding tolerance around 16.67 ms.
+                        minFrameDurationNs > 0L && minFrameDurationNs <= 16_700_000L
                     }
                 } else {
                     emptyList()
