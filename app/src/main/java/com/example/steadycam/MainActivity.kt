@@ -884,8 +884,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSettingsUi(s: CameraSettingsState) {
         val isVideo = s.captureMode == CaptureMode.VIDEO
-        binding.btnModePhoto.setTextColor(ContextCompat.getColor(this, if (!isVideo) R.color.sc_amber else R.color.sc_text_secondary))
-        binding.btnModeVideo.setTextColor(ContextCompat.getColor(this, if (isVideo) R.color.sc_amber else R.color.sc_text_secondary))
+        binding.btnModePhoto.isSelected = !isVideo
+        binding.btnModeVideo.isSelected = isVideo
+        binding.btnModePhoto.setTextColor(ContextCompat.getColor(this, if (!isVideo) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnModeVideo.setTextColor(ContextCompat.getColor(this, if (isVideo) R.color.sc_text_primary else R.color.sc_text_secondary))
 
         val recStatus = videoRecordingEngine.state.value.status
         binding.btnShutter.setBackgroundResource(
@@ -1034,11 +1036,24 @@ class MainActivity : AppCompatActivity() {
         binding.tvWbLabel.text = "White Balance: $wbExtra"
 
         binding.btnFlash.text = when {
-            m.torchEnabled -> "TORCH ON"
-            m.flashMode == ImageCapture.FLASH_MODE_ON -> "FLASH ON"
-            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "FLASH AUTO"
-            else -> "FLASH OFF"
+            m.torchEnabled -> "ϟ"
+            m.flashMode == ImageCapture.FLASH_MODE_ON -> "ϟ+"
+            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "Aϟ"
+            else -> "ϟ"
         }
+        binding.btnFlash.contentDescription = when {
+            m.torchEnabled -> "Torch on"
+            m.flashMode == ImageCapture.FLASH_MODE_ON -> "Flash on"
+            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "Flash automatic"
+            else -> "Flash off"
+        }
+        binding.btnFlash.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (m.torchEnabled || m.flashMode == ImageCapture.FLASH_MODE_ON) R.color.sc_text_primary
+                else R.color.sc_text_secondary
+            )
+        )
     }
 
     private fun renderRecordingUi(rec: com.example.steadycam.video.RecordingUiState) {
@@ -1076,9 +1091,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun togglePanel(panel: ActivePanel) {
         activePanel = if (activePanel == panel) ActivePanel.NONE else panel
-        binding.panelManual.visibility = if (activePanel == ActivePanel.MANUAL) View.VISIBLE else View.GONE
-        binding.panelLut.visibility = if (activePanel == ActivePanel.LUT) View.VISIBLE else View.GONE
-        binding.panelStabAi.visibility = if (activePanel == ActivePanel.STAB_AI) View.VISIBLE else View.GONE
+        val manualSelected = activePanel == ActivePanel.MANUAL
+        val lutSelected = activePanel == ActivePanel.LUT
+        val stabSelected = activePanel == ActivePanel.STAB_AI
+
+        binding.panelManual.visibility = if (manualSelected) View.VISIBLE else View.GONE
+        binding.panelLut.visibility = if (lutSelected) View.VISIBLE else View.GONE
+        binding.panelStabAi.visibility = if (stabSelected) View.VISIBLE else View.GONE
+
+        binding.tabPro.isSelected = manualSelected
+        binding.tabLut.isSelected = lutSelected
+        binding.tabStabAi.isSelected = stabSelected
+        binding.tabPro.setTextColor(ContextCompat.getColor(this, if (manualSelected) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.tabLut.setTextColor(ContextCompat.getColor(this, if (lutSelected) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.tabStabAi.setTextColor(ContextCompat.getColor(this, if (stabSelected) R.color.sc_text_primary else R.color.sc_text_secondary))
     }
 
     private fun onPrimaryCapturePressed() {
