@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.exp
 
 data class StabilizationStatus(
     val mode: StabilizationMode = StabilizationMode.GYRO_CINEMATIC,
@@ -46,6 +47,11 @@ class StabilizationEngine(
     // Reused frame-local output buffer for the fused world-up orientation.
     private val worldUpVector = FloatArray(3)
 
+    // Horizon Level follows absolute fused orientation, but a short low-pass
+    // prevents sensor noise from becoming visible frame-to-frame image wobble.
+    private var filteredHorizonLevelRoll = 0f
+    private var hasFilteredHorizonLevelRoll = false
+
     @Volatile
     var currentCropPercent: Int = 0
         private set
@@ -68,6 +74,8 @@ class StabilizationEngine(
         smoothedYaw = 0f
         smoothedPitch = 0f
         smoothedRoll = 0f
+        filteredHorizonLevelRoll = 0f
+        hasFilteredHorizonLevelRoll = false
         horizonLockEngine.reset()
     }
 
@@ -138,6 +146,31 @@ class StabilizationEngine(
         // the producer's SurfaceTexture orientation and front-camera mirror.
         val worldRollRad = deviceRollRad * cameraRollSign
 
+        // Horizon Level is a roll-only correction. Smooth the absolute fused
+        // orientation instead of combining it with a second gyro-integrated
+        // roll estimate, which can introduce small oscillations.
+        val maxHorizonLevelTilt = Math.toRadians(45.0).toFloat()
+        val horizonLevelTarget = worldRollRad.coerceIn(
+            -maxHorizonLevelTilt,
+            maxHorizonLevelTilt
+        )
+        val horizonLevelRollRad = if (activeMode == StabilizationMode.HORIZON_LEVEL) {
+            if (!hasFilteredHorizonLevelRoll) {
+                filteredHorizonLevelRoll = horizonLevelTarget
+                hasFilteredHorizonLevelRoll = true
+            } else {
+                filteredHorizonLevelRoll = smoothHorizonLevelRoll(
+                    currentRoll = filteredHorizonLevelRoll,
+                    targetRoll = horizonLevelTarget,
+                    dtSeconds = dtTotalSec
+                )
+            }
+            filteredHorizonLevelRoll
+        } else {
+            hasFilteredHorizonLevelRoll = false
+            horizonLevelTarget
+        }
+
         if (activeMode == StabilizationMode.OFF || activeMode == StabilizationMode.HARDWARE_ONLY) {
             setIdentity(outMatrix3)
             currentCropPercent = 0
@@ -164,13 +197,19 @@ class StabilizationEngine(
         // Full 360-degree Horizon Lock is a roll-only lock. Applying the
         // separate yaw/pitch EIS translation here needlessly enlarges the
         // all-angle crop, so keep those translations for the other EIS modes.
-        val tx = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+        val tx = if (
+            activeMode == StabilizationMode.HORIZON_LOCK ||
+            activeMode == StabilizationMode.HORIZON_LEVEL
+        ) {
             0f
         } else {
             (((smoothedYaw - integratedYaw) / fovApproxRad) * (if (isFrontCamera) -1f else 1f))
                 .coerceIn(-maxShiftUv, maxShiftUv)
         }
-        val ty = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+        val ty = if (
+            activeMode == StabilizationMode.HORIZON_LOCK ||
+            activeMode == StabilizationMode.HORIZON_LEVEL
+        ) {
             0f
         } else {
             (smoothedPitch - integratedPitch) / fovApproxRad
@@ -187,10 +226,7 @@ class StabilizationEngine(
         val eisRoll = (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f)
         val corrRollRad = when (activeMode) {
             StabilizationMode.GYRO_CINEMATIC -> eisRoll
-            StabilizationMode.HORIZON_LEVEL -> {
-                val maxTilt = Math.toRadians(45.0).toFloat()
-                worldRollRad.coerceIn(-maxTilt, maxTilt) + eisRoll * 0.35f
-            }
+            StabilizationMode.HORIZON_LEVEL -> horizonLevelRollRad
             StabilizationMode.HORIZON_LOCK -> worldRollRad
             else -> 0f
         }
@@ -232,6 +268,25 @@ class StabilizationEngine(
     }
 
     companion object {
+        /**
+         * Circular low-pass for horizon roll. The shortest angular path is used
+         * so crossing the -180/180 degree boundary never triggers a full spin.
+         */
+        fun smoothHorizonLevelRoll(
+            currentRoll: Float,
+            targetRoll: Float,
+            dtSeconds: Float,
+            timeConstantSeconds: Float = 0.09f
+        ): Float {
+            val dt = dtSeconds.coerceIn(0f, 0.1f)
+            if (dt <= 0f) return currentRoll
+
+            val timeConstant = timeConstantSeconds.coerceIn(0.02f, 0.5f)
+            val alpha = (1f - exp(-dt / timeConstant)).coerceIn(0f, 1f)
+            val delta = HorizonLockEngine.normalizeAngleRad(targetRoll - currentRoll)
+            return HorizonLockEngine.normalizeAngleRad(currentRoll + delta * alpha)
+        }
+
         /**
          * Computes a fixed crop for every possible 360-degree horizon-lock angle.
          * This is the analytical worst-case rectangle fit, equivalent to reserving
