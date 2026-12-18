@@ -389,9 +389,11 @@ class StabilizationEngine(
             val requiredY = sqrt(
                 1f + (aspectScaleX / aspectScaleY) * (aspectScaleX / aspectScaleY)
             )
-            // A small margin prevents sub-pixel gaps from floating-point and
-            // bilinear sampling at the exact diagonal boundary.
-            return max(requiredX, requiredY) + 0.01f
+            // Convert the required foreground crop factor into a source-UV
+            // scale for the blurred background. The reciprocal keeps every
+            // background sample inside the camera frame at all roll angles.
+            // A small safety margin prevents sub-pixel gaps at diagonal edges.
+            return 1f / (max(requiredX, requiredY) + 0.01f)
         }
 
         /**
