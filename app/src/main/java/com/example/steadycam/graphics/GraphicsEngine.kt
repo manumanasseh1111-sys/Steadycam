@@ -17,6 +17,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceRequest
 import androidx.core.content.ContextCompat
 import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.StabilizationMode
 import com.example.steadycam.stabilization.HorizonLockEngine
 import com.example.steadycam.stabilization.StabilizationEngine
 import com.example.steadycam.video.VideoRecordingEngine
@@ -90,6 +91,7 @@ class GraphicsEngine(
     private var uStabMatrixLoc = -1
     private var uAspectScaleLoc = -1
     private var uRotateOutput90Loc = -1
+    private var uNoCropLoc = -1
     private var uSourceTexLoc = -1
     private var uLutTexLoc = -1
     private var uHasLutLoc = -1
@@ -285,6 +287,9 @@ class GraphicsEngine(
 
         uRotateOutput90Loc =
             GLES30.glGetUniformLocation(programId, "uRotateOutput90")
+
+        uNoCropLoc =
+            GLES30.glGetUniformLocation(programId, "uNoCrop")
 
         uSourceTexLoc =
             GLES30.glGetUniformLocation(programId, "uSourceTex")
@@ -906,6 +911,10 @@ class GraphicsEngine(
             GLES30.glUniform2f(uAspectScaleLoc, 1f, 1f / drawAspect)
         }
         GLES30.glUniform1i(uRotateOutput90Loc, if (rotateOutput90) 1 else 0)
+        GLES30.glUniform1i(
+            uNoCropLoc,
+            if (stabilizationEngine.mode == StabilizationMode.HORIZON_LOCK) 1 else 0
+        )
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
