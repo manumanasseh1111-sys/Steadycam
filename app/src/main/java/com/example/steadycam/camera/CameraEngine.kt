@@ -2,6 +2,7 @@ package com.example.steadycam.camera
 
 import android.content.Context
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -72,6 +73,12 @@ class CameraEngine(
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
+
+    @Volatile
+    private var negotiatedFrameRateRange: Range<Int>? = null
+
+    /** CameraX's negotiated repeating-session frame rate, if reported. */
+    fun getNegotiatedFrameRateRange(): Range<Int>? = negotiatedFrameRateRange
 
     // Keep a reference to the live Preview so the surface can be attached
     // even if the PreviewView is created after the camera is bound.
@@ -443,6 +450,8 @@ class CameraEngine(
         } ?: supportedSessionRanges.firstOrNull()
 
         val selectedRange = requestedRange ?: fallbackRange
+        negotiatedFrameRateRange = selectedRange
+
         if (settings.captureMode == CaptureMode.VIDEO &&
             settings.targetFps >= 60 && requestedRange == null
         ) {
@@ -757,6 +766,7 @@ class CameraEngine(
         }
 
         boundCamera = null
+        negotiatedFrameRateRange = null
         preview = null
         imageCapture = null
 
