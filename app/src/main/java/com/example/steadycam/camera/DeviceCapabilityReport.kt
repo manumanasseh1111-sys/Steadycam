@@ -38,6 +38,8 @@ data class CameraLensInfo(
     val supported60FpsSizes: List<Size>,
     val supportedVideoSizes: List<Size>,
     val supportedPhotoSizes: List<Size>,
+    /** JPEG sizes exposed only in SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION, if available. */
+    val maximumResolutionPhotoSizes: List<Size> = emptyList(),
     val maxZoomRatio: Float,
     val supports4k: Boolean,
     val supports60Fps: Boolean,
