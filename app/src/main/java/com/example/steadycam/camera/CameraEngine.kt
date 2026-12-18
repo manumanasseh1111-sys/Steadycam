@@ -179,7 +179,8 @@ class CameraEngine(
     fun bindCamera(
         lifecycleOwner: LifecycleOwner,
         settings: CameraSettingsState,
-        targetCameraId: String? = _activeCameraId.value
+        targetCameraId: String? = _activeCameraId.value,
+        initialLogicalZoomRatio: Float? = null
     ) {
         lastLifecycleOwner = lifecycleOwner
         lastSettings = settings
@@ -205,6 +206,8 @@ class CameraEngine(
 
         _activeCameraId.value = chosenLens.cameraId
         manualControlsEngine.onLensSelected(chosenLens)
+        val initialZoom = initialLogicalZoomRatio ?: CameraZoomPresets.opticalFactor(chosenLens)
+        manualControlsEngine.update { it.copy(zoomRatio = initialZoom) }
 
         val providerFuture =
             ProcessCameraProvider.getInstance(context)
@@ -584,11 +587,15 @@ class CameraEngine(
     fun selectLens(
         cameraId: String,
         lifecycleOwner: LifecycleOwner,
-        settings: CameraSettingsState
+        settings: CameraSettingsState,
+        initialLogicalZoomRatio: Float? = null
     ) {
-        if (cameraId == _activeCameraId.value) return
+        if (cameraId == _activeCameraId.value) {
+            initialLogicalZoomRatio?.let { setZoomRatio(it) }
+            return
+        }
 
-        bindCamera(lifecycleOwner, settings, cameraId)
+        bindCamera(lifecycleOwner, settings, cameraId, initialLogicalZoomRatio)
     }
 
     fun applyManualControlsNow(settings: CameraSettingsState) {
@@ -610,24 +617,38 @@ class CameraEngine(
         }
 
         cam.cameraControl.setExposureCompensationIndex(state.evIndex)
-        cam.cameraControl.setZoomRatio(state.zoomRatio)
+        val zoom = mapLogicalZoomToCamera(cam, state.zoomRatio)
+        if (kotlin.math.abs(zoom.second - state.zoomRatio) > 0.001f) {
+            manualControlsEngine.update { it.copy(zoomRatio = zoom.second) }
+        }
+        cam.cameraControl.setZoomRatio(zoom.first)
         cam.cameraControl.enableTorch(state.torchEnabled)
 
         // Temporary safe default until flash-mode mapping is verified.
         imageCapture?.flashMode = ImageCapture.FLASH_MODE_AUTO
     }
 
-    fun setZoomRatio(ratio: Float) {
-        val cam = boundCamera ?: return
+    /**
+     * [ratio] is the visible optical-equivalent zoom, not CameraX's per-lens
+     * digital zoom. Returns the ratio that the current camera can really reach.
+     */
+    fun setZoomRatio(ratio: Float): Float {
+        val cam = boundCamera ?: return manualControlsEngine.state.value.zoomRatio
+        val zoom = mapLogicalZoomToCamera(cam, ratio)
+        manualControlsEngine.update { it.copy(zoomRatio = zoom.second) }
+        cam.cameraControl.setZoomRatio(zoom.first)
+        return zoom.second
+    }
 
-        val maxZ = getActiveLens()?.maxZoomRatio ?: 8f
-        val clamped = ratio.coerceIn(1f, maxZ)
-
-        manualControlsEngine.update {
-            it.copy(zoomRatio = clamped)
-        }
-
-        cam.cameraControl.setZoomRatio(clamped)
+    private fun mapLogicalZoomToCamera(camera: Camera, logicalRatio: Float): Pair<Float, Float> {
+        val opticalFactor = CameraZoomPresets.opticalFactor(getActiveLens()).coerceAtLeast(0.1f)
+        val zoomState = camera.cameraInfo.zoomState.value
+        val minimum = (zoomState?.minZoomRatio ?: 1f).coerceAtLeast(0.1f)
+        val maximum = (zoomState?.maxZoomRatio
+            ?: getActiveLens()?.maxZoomRatio
+            ?: 8f).coerceAtLeast(minimum)
+        val hardwareRatio = (logicalRatio / opticalFactor).coerceIn(minimum, maximum)
+        return hardwareRatio to (hardwareRatio * opticalFactor)
     }
 
     fun triggerFocusAndMetering(
