@@ -178,11 +178,12 @@ class StabilizationEngine(
         // Horizon Level is a roll-only correction. Smooth the absolute fused
         // orientation instead of combining it with a second gyro-integrated
         // roll estimate, which can introduce small oscillations.
+        val stabilizationGain = strength.coerceIn(0.1f, 1f)
         val maxHorizonLevelTilt = Math.toRadians(45.0).toFloat()
         val horizonLevelTarget = worldRollRad.coerceIn(
             -maxHorizonLevelTilt,
             maxHorizonLevelTilt
-        )
+        ) * stabilizationGain
         val horizonLockRollRad = if (activeMode == StabilizationMode.HORIZON_LOCK) {
             if (!hasFilteredHorizonLockRoll) {
                 filteredHorizonLockRoll = worldRollRad
@@ -249,7 +250,10 @@ class StabilizationEngine(
         // Stabilization correction = virtual - raw, clamped so we never over-crop
         // More correction headroom is needed for walking/handheld movement;
         // computeCropScaleForTransform() calculates the edge-safe crop from it.
-        val maxShiftUv = 0.11f * strength.coerceIn(0.1f, 1f)
+        // Keep a fixed geometric safety limit, then apply the user gain to
+        // the correction itself. This makes the strength slider behave
+        // monotonically instead of changing only the crop limit.
+        val maxShiftUv = 0.11f
         val fovApproxRad = 1.05f // ~60 deg vertical/horizontal FOV mapping
         // Both horizon modes are roll-only corrections. Applying the separate
         // yaw/pitch EIS translation creates frame movement unrelated to horizon
@@ -264,7 +268,7 @@ class StabilizationEngine(
                 ((smoothedYaw - integratedYaw) / fovApproxRad)
                     .coerceIn(-maxShiftUv, maxShiftUv),
                 thresholdUv = 0.0015f
-            )
+            ) * stabilizationGain
         }
         val ty = if (
             activeMode == StabilizationMode.HORIZON_LOCK ||
@@ -276,7 +280,7 @@ class StabilizationEngine(
                 ((smoothedPitch - integratedPitch) / fovApproxRad)
                     .coerceIn(-maxShiftUv, maxShiftUv),
                 thresholdUv = 0.0015f
-            )
+            ) * stabilizationGain
         }
 
         // Exponential leak to keep raw and smoothed centered over long steady shots
@@ -294,7 +298,7 @@ class StabilizationEngine(
             correctionRad = applyAngularDeadband(
                 (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f),
                 thresholdRad = 0.0035f
-            ),
+            ) * stabilizationGain,
             cameraRollSign = cameraRollSign
         )
         val corrRollRad = when (activeMode) {
