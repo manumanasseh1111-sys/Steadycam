@@ -49,6 +49,7 @@ data class CameraSettingsState(
     val stabilizationStrength: Float = 0.75f,
     val aiTrackingEnabled: Boolean = true,
     val aiPhotoEnhanceEnabled: Boolean = true,
+    val liveVideoEnhancementEnabled: Boolean = true,
     val aiAutoExposureAssist: Boolean = true,
     val showGrid: Boolean = true,
     val showHorizonIndicator: Boolean = true,
@@ -102,6 +103,7 @@ class CameraSettingsManager(context: Context) {
             stabilizationStrength = prefs.getFloat("stabilization_strength", 0.75f),
             aiTrackingEnabled = prefs.getBoolean("ai_tracking", true),
             aiPhotoEnhanceEnabled = prefs.getBoolean("ai_enhance", true),
+            liveVideoEnhancementEnabled = prefs.getBoolean("live_video_enhance", true),
             aiAutoExposureAssist = prefs.getBoolean("ai_ae_assist", true),
             showGrid = prefs.getBoolean("show_grid", true),
             showHorizonIndicator = prefs.getBoolean("show_horizon", true),
@@ -132,6 +134,7 @@ class CameraSettingsManager(context: Context) {
             .putFloat("stabilization_strength", s.stabilizationStrength)
             .putBoolean("ai_tracking", s.aiTrackingEnabled)
             .putBoolean("ai_enhance", s.aiPhotoEnhanceEnabled)
+            .putBoolean("live_video_enhance", s.liveVideoEnhancementEnabled)
             .putBoolean("ai_ae_assist", s.aiAutoExposureAssist)
             .putBoolean("show_grid", s.showGrid)
             .putBoolean("show_horizon", s.showHorizonIndicator)
