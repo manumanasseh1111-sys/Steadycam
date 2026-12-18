@@ -710,6 +710,14 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
+                    cameraEngine.capabilityReport.collect { report ->
+                        if (report != null) {
+                            buildLensButtons()
+                            rebuildStabModeButtons()
+                        }
+                    }
+                }
+                launch {
                     settingsManager.state.collect { s ->
                         renderSettingsUi(s)
                     }
