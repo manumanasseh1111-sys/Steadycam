@@ -33,6 +33,8 @@ data class CameraLensInfo(
     val aeCompensationRange: Range<Int>,
     val aeCompensationStep: Rational,
     val supportedAwbModes: List<Int>,
+    val supportedAfModes: List<Int> = emptyList(),
+    val supportedAntibandingModes: List<Int> = emptyList(),
     val supportedEdgeModes: List<Int>,
     val supportedNoiseReductionModes: List<Int>,
     val supportedFpsRanges: List<Range<Int>>,
