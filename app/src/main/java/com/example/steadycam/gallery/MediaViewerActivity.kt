@@ -166,15 +166,44 @@ class MediaViewerActivity : AppCompatActivity() {
 
     private fun loadPhotoIntoViewer(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val bmp = runCatching {
-                contentResolver.openInputStream(uri)?.use { stream ->
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
-                    BitmapFactory.decodeStream(stream, null, opts)
-                }
-            }.getOrNull()
+            val screenMaxDimension = maxOf(
+                resources.displayMetrics.widthPixels,
+                resources.displayMetrics.heightPixels
+            ).coerceAtLeast(1080)
+            val bmp = decodeSampledBitmap(uri, screenMaxDimension)
             withContext(Dispatchers.Main) {
                 if (bmp != null) ivFullPhoto.setImageBitmap(bmp)
             }
+        }
+    }
+
+    /**
+     * Decodes a display/edit copy without allocating a full 48MP ARGB bitmap.
+     * The original file in MediaStore is never modified by this sampling step.
+     */
+    private fun decodeSampledBitmap(uri: Uri, maxDimension: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longestSide / sampleSize > maxDimension) {
+            sampleSize *= 2
+        }
+
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = false
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, options)
         }
     }
 
@@ -194,7 +223,10 @@ class MediaViewerActivity : AppCompatActivity() {
         val uri = currentDisplayedUri() ?: return
         Toast.makeText(this, "Processing on GPU...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch(Dispatchers.Default) {
-            val src: Bitmap? = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            // The processing engine is capped at 4096 px on its longest
+            // side. Decode to that limit up-front instead of allocating a
+            // full 48MP bitmap that would immediately be downscaled anyway.
+            val src: Bitmap? = decodeSampledBitmap(uri, 4096)
             if (src == null) return@launch
             val analysis = enhancementEngine.analyzeAndEnhanceParams(src, ColorGradeParams())
             val out = photoProcessor.processBitmap(
