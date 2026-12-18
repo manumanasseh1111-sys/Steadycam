@@ -290,9 +290,12 @@ class StabilizationEngine(
         integratedPitch *= recenterRetention
         smoothedPitch *= recenterRetention
 
-        val eisRoll = applyAngularDeadband(
-            (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f),
-            thresholdRad = 0.0035f
+        val eisRoll = mapRollCorrectionToCameraImage(
+            correctionRad = applyAngularDeadband(
+                (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f),
+                thresholdRad = 0.0035f
+            ),
+            cameraRollSign = cameraRollSign
         )
         val corrRollRad = when (activeMode) {
             StabilizationMode.GYRO_CINEMATIC -> eisRoll
@@ -375,6 +378,14 @@ class StabilizationEngine(
             out[0] = (d * deviceYaw - b * devicePitch) / determinant
             out[1] = (-c * deviceYaw + a * devicePitch) / determinant
             return out[0].isFinite() && out[1].isFinite()
+        }
+
+        fun mapRollCorrectionToCameraImage(
+            correctionRad: Float,
+            cameraRollSign: Float
+        ): Float {
+            val sign = if (cameraRollSign < 0f) -1f else 1f
+            return correctionRad * sign
         }
 
         fun applyTranslationDeadband(value: Float, thresholdUv: Float): Float {
