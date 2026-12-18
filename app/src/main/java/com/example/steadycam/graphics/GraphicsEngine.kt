@@ -1,6 +1,7 @@
 package com.example.steadycam.graphics
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.opengl.Matrix
 import android.opengl.EGL14
@@ -570,6 +571,73 @@ class GraphicsEngine(
     ) {
         isFrontCamera = isFront
         sensorOrientationDeg = sensorOrientation
+    }
+
+    /**
+     * Exposes the GL SurfaceTexture as a native Camera2 preview target after
+     * CameraX has been unbound. Camera2 then feeds the same GL renderer, so
+     * the on-screen preview can continue while MediaRecorder receives a
+     * separate direct camera stream.
+     */
+    fun prepareNativeCamera2PreviewSurface(
+        size: Size,
+        onReady: (Result<Surface>) -> Unit
+    ) {
+        start()
+        val handler = glHandler
+        val context = displayContext
+        if (handler == null || context == null) {
+            onReady(Result.failure(
+                IllegalStateException("The GL preview is not ready for a native Camera2 session.")
+            ))
+            return
+        }
+
+        handler.post {
+            try {
+                val st = surfaceTexture
+                    ?: error("The GL camera SurfaceTexture has not been initialized.")
+                st.setDefaultBufferSize(
+                    size.width.coerceAtLeast(1),
+                    size.height.coerceAtLeast(1)
+                )
+
+                // CameraX was unbound before this call, so its producer no longer
+                // owns this SurfaceTexture. Replace only the Surface wrapper.
+                cameraSurface?.release()
+                val nativeSurface = Surface(st)
+                cameraSurface = nativeSurface
+                activeCameraSize = size
+                activeCameraCropSize = size
+                cameraRotationDegrees = sensorOrientationDeg
+                cameraXAdditionalTransform =
+                    CameraXTextureTransform.buildAdditionalTransform(
+                        bufferSize = size,
+                        cropRect = Rect(0, 0, size.width, size.height),
+                        rotationDegrees = sensorOrientationDeg,
+                        mirroring = false,
+                        hasCameraTransform = false,
+                        sensorOrientationDegrees = 0,
+                        isFrontCamera = false
+                    )
+                loggedFrameTransform = false
+
+                val swapsAxes = sensorOrientationDeg % 180 != 0
+                val orientedWidth = if (swapsAxes) size.height else size.width
+                val orientedHeight = if (swapsAxes) size.width else size.height
+                stabilizationEngine.aspectRatio =
+                    orientedWidth.toFloat() / orientedHeight.coerceAtLeast(1)
+
+                ContextCompat.getMainExecutor(context).execute {
+                    onReady(Result.success(nativeSurface))
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Unable to prepare native Camera2 preview surface", t)
+                ContextCompat.getMainExecutor(context).execute {
+                    onReady(Result.failure(t))
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------

@@ -31,6 +31,7 @@ import com.example.steadycam.ai.AIEngine
 import com.example.steadycam.ai.ImageEnhancementEngine
 import com.example.steadycam.ai.SubjectTrackingEngine
 import com.example.steadycam.camera.Camera2Controller
+import com.example.steadycam.camera.Camera2ProCaptureEngine
 import com.example.steadycam.camera.CameraCapabilitiesDetector
 import com.example.steadycam.camera.CameraEngine
 import com.example.steadycam.camera.CameraZoomPresets
@@ -80,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var camera2Controller: Camera2Controller
     private lateinit var capabilitiesDetector: CameraCapabilitiesDetector
     private lateinit var cameraEngine: CameraEngine
+    private lateinit var camera2ProCaptureEngine: Camera2ProCaptureEngine
 
     private lateinit var gyroProcessor: GyroscopeProcessor
     private lateinit var horizonLockEngine: HorizonLockEngine
@@ -101,6 +103,8 @@ class MainActivity : AppCompatActivity() {
     private var activePanel = ActivePanel.NONE
     private var colorGradeParams = ColorGradeParams()
     private var cameraStarted = false
+    private var nativeCamera2StartPending = false
+    private var nativeCamera2PhotoPending = false
     private var lastAutoEvMs = 0L
     private var preHorizonLockCameraId: String? = null
     private var preHorizonLockZoomRatio: Float? = null
@@ -180,6 +184,7 @@ class MainActivity : AppCompatActivity() {
         photoProcessingEngine = PhotoProcessingEngine()
         imageEnhancementEngine = ImageEnhancementEngine()
         galleryManager = MediaGalleryManager(this)
+        camera2ProCaptureEngine = Camera2ProCaptureEngine(this, galleryManager)
         photoCaptureEngine = PhotoCaptureEngine(
             this,
             galleryManager,
@@ -266,15 +271,53 @@ class MainActivity : AppCompatActivity() {
         binding.btnShutter.setOnClickListener { onPrimaryCapturePressed() }
         binding.btnPauseResume.setOnClickListener {
             when (videoRecordingEngine.state.value.status) {
-                RecordingStatus.RECORDING -> videoRecordingEngine.pauseRecording()
-                RecordingStatus.PAUSED -> videoRecordingEngine.resumeRecording()
+                RecordingStatus.RECORDING -> {
+                    if (camera2ProCaptureEngine.isRecording) {
+                        camera2ProCaptureEngine.pauseRecording { result ->
+                            runOnUiThread {
+                                result.onSuccess {
+                                    videoRecordingEngine.pauseRecording()
+                                }.onFailure { error ->
+                                    Toast.makeText(
+                                        this,
+                                        "Pause failed: ${error.localizedMessage}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    } else {
+                        videoRecordingEngine.pauseRecording()
+                    }
+                }
+                RecordingStatus.PAUSED -> {
+                    if (camera2ProCaptureEngine.isRecording) {
+                        camera2ProCaptureEngine.resumeRecording { result ->
+                            runOnUiThread {
+                                result.onSuccess {
+                                    videoRecordingEngine.resumeRecording()
+                                }.onFailure { error ->
+                                    Toast.makeText(
+                                        this,
+                                        "Resume failed: ${error.localizedMessage}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    } else {
+                        videoRecordingEngine.resumeRecording()
+                    }
+                }
                 else -> Unit
             }
         }
 
         binding.btnSwitchCamera.setOnClickListener {
-            if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
-                Toast.makeText(this, "Stop recording before switching camera.", Toast.LENGTH_SHORT).show()
+            if (nativeCamera2StartPending || nativeCamera2PhotoPending ||
+                videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+            ) {
+                Toast.makeText(this, "Finish the current capture before switching camera.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             cameraEngine.switchFrontBack(this, settingsManager.state.value)
@@ -1017,7 +1060,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchCaptureMode(mode: CaptureMode) {
-        if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+        if (nativeCamera2StartPending || nativeCamera2PhotoPending ||
+            videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+        ) {
             Toast.makeText(this, "Finish recording before switching mode.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1038,9 +1083,86 @@ class MainActivity : AppCompatActivity() {
 
     private fun onPrimaryCapturePressed() {
         val settings = settingsManager.state.value
+        if (nativeCamera2StartPending || nativeCamera2PhotoPending) return
         if (settings.captureMode == CaptureMode.PHOTO) {
-            val capture = cameraEngine.imageCapture ?: return
             val is48MpCapture = settings.photoResolution == PhotoResolutionOption.MP_48
+            if (is48MpCapture) {
+                val lens = cameraEngine.getActiveLens()
+                val nativeConfig = cameraEngine.getNative48MpCaptureConfig()
+                if (lens == null || nativeConfig == null) {
+                    Toast.makeText(
+                        this,
+                        "The selected rear camera does not expose a native 48 MP JPEG output.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+
+                val displayRotation = when (windowManager.defaultDisplay.rotation) {
+                    android.view.Surface.ROTATION_90 -> 90
+                    android.view.Surface.ROTATION_180 -> 180
+                    android.view.Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                val jpegOrientation = if (lens.isFront) {
+                    (lens.sensorOrientationDeg + displayRotation) % 360
+                } else {
+                    (lens.sensorOrientationDeg - displayRotation + 360) % 360
+                }
+
+                Toast.makeText(
+                    this,
+                    "Capturing native full-resolution JPEG...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                nativeCamera2PhotoPending = true
+                cameraEngine.unbindCameraXForNativeCapture()
+                camera2ProCaptureEngine.capture48Mp(
+                    cameraId = nativeConfig.cameraId,
+                    outputSize = nativeConfig.size,
+                    maximumResolutionPixelMode = nativeConfig.maximumResolutionPixelMode,
+                    jpegOrientationDegrees = jpegOrientation
+                ) { result ->
+                    runOnUiThread {
+                        nativeCamera2PhotoPending = false
+                        if (!isFinishing && !isDestroyed) {
+                            cameraEngine.bindCamera(
+                                this,
+                                settingsManager.state.value,
+                                targetCameraId = lens.cameraId
+                            )
+                            updateActiveLensMeta()
+                        }
+
+                        result.onSuccess { photo ->
+                            val megapixels =
+                                photo.width.toLong() * photo.height.toLong() / 1_000_000.0
+                            val dimensions = String.format(
+                                java.util.Locale.US,
+                                "%dx%d • %.1f MP",
+                                photo.width,
+                                photo.height,
+                                megapixels
+                            )
+                            Toast.makeText(
+                                this,
+                                "Saved native Camera2 original • $dimensions",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            refreshGalleryThumbnail()
+                        }.onFailure { error ->
+                            Toast.makeText(
+                                this,
+                                "48 MP capture failed: ${error.localizedMessage}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                return
+            }
+
+            val capture = cameraEngine.imageCapture ?: return
             val isFront = cameraEngine.getActiveLens()?.isFront == true
             val activeLut = if (is48MpCapture) null else lutManager.getLutById(settings.selectedLutId)
             val runAiEnhancement = settings.aiPhotoEnhanceEnabled && !is48MpCapture
@@ -1125,39 +1247,109 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecording() {
         val s = settingsManager.state.value
 
-        // True 60fps capture uses CameraX's native recorder surface. This avoids
-        // relying on the GL preview path to deliver 60 unique frames per second.
-        val nativeVideoCapture = cameraEngine.getVideoCapture()
-        if (nativeVideoCapture != null && cameraEngine.isDirectVideoCapture60Ready()) {
-            // Update rotation immediately before each clip, because the device may
-            // have rotated after the CameraX use case was bound.
-            nativeVideoCapture.setTargetRotation(windowManager.defaultDisplay.rotation)
-            val resolutionLabel = when (s.resolution) {
-                com.example.steadycam.core.VideoResolutionOption.UHD_4K -> "4K UHD"
-                com.example.steadycam.core.VideoResolutionOption.FHD_1080P -> "1080p"
-                com.example.steadycam.core.VideoResolutionOption.HD_720P -> "720p"
+        if (s.targetFps >= 60) {
+            if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return
+
+            val lens = cameraEngine.getActiveLens()
+            val recordingSize = cameraEngine.getNative60FpsRecordingSize(s)
+            val fpsRange = cameraEngine.getNative60FpsAeRange()
+            if (lens == null || recordingSize == null || fpsRange == null) {
+                Toast.makeText(
+                    this,
+                    "This camera does not expose a compatible Camera2 MediaRecorder stream and AE range reaching 60 FPS at this resolution. Try 1080p or 30 FPS.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
             }
-            Toast.makeText(
-                this,
-                "Native 60 FPS recording • hardware OIS/EIS. GL LUT and gyro post-stabilization are bypassed for this capture mode.",
-                Toast.LENGTH_LONG
-            ).show()
-            videoRecordingEngine.startCameraXRecording(
-                videoCapture = nativeVideoCapture,
-                requestedFps = 60,
-                requestedResolution = resolutionLabel,
-                bitrateMbps = s.videoBitrateMbps,
-                wantAudio = s.recordAudio,
-                onError = { err ->
-                    runOnUiThread {
+
+            val displayRotation = when (windowManager.defaultDisplay.rotation) {
+                android.view.Surface.ROTATION_90 -> 90
+                android.view.Surface.ROTATION_180 -> 180
+                android.view.Surface.ROTATION_270 -> 270
+                else -> 0
+            }
+            val orientationHint =
+                (lens.sensorOrientationDeg - displayRotation + 360) % 360
+
+            nativeCamera2StartPending = true
+            cameraEngine.unbindCameraXForNativeCapture()
+
+            val previewSize = cameraEngine.getNative60FpsPreviewSize()
+            val startNativeRecording: (android.view.Surface?) -> Unit = { previewSurface ->
+                camera2ProCaptureEngine.start60FpsRecording(
+                    cameraId = lens.logicalCameraId,
+                    videoSize = recordingSize,
+                    previewSurface = previewSurface,
+                    fpsRange = fpsRange,
+                    orientationHintDegrees = orientationHint,
+                    bitrateMbps = s.videoBitrateMbps,
+                    useHevc = s.useHevc,
+                    wantAudio = s.recordAudio,
+                    onStarted = { audioEnabled, encoderName, previewAttached ->
+                        nativeCamera2StartPending = false
+                        videoRecordingEngine.markExternalRecordingStarted(
+                            width = recordingSize.width,
+                            height = recordingSize.height,
+                            fps = 60,
+                            bitrateMbps = s.videoBitrateMbps,
+                            audioEnabled = audioEnabled,
+                            encoderName = encoderName
+                        )
+                        val resolutionLabel = if (
+                            maxOf(recordingSize.width, recordingSize.height) >= 3840
+                        ) "4K" else "${minOf(recordingSize.width, recordingSize.height)}p"
+                        val fpsMessage = if (fpsRange.lower == 60) {
+                            "fixed 60 FPS"
+                        } else {
+                            "up to 60 FPS (adaptive AE ${fpsRange.lower}-${fpsRange.upper})"
+                        }
+                        val previewMessage = if (previewAttached) {
+                            "Live preview active."
+                        } else {
+                            "Camera cannot run preview and recorder together at 60 FPS; preview is paused while recording."
+                        }
                         Toast.makeText(
                             this,
-                            "60 FPS recorder error: ${err.localizedMessage}",
+                            "Camera2 native ${resolutionLabel} $fpsMessage started. Hardware stabilization is used; GL Horizon Lock and LUT are bypassed. $previewMessage",
                             Toast.LENGTH_LONG
                         ).show()
+                    },
+                    onError = { error ->
+                        runOnUiThread {
+                            nativeCamera2StartPending = false
+                            if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+                                videoRecordingEngine.markExternalRecordingFinalizing()
+                                videoRecordingEngine.completeExternalRecording(
+                                    Result.failure(error)
+                                ) { saved ->
+                                    handleVideoSaveResult(saved)
+                                }
+                            }
+                            if (!isFinishing && !isDestroyed) {
+                                cameraEngine.bindCamera(
+                                    this,
+                                    settingsManager.state.value,
+                                    targetCameraId = lens.cameraId
+                                )
+                                updateActiveLensMeta()
+                            }
+                            Toast.makeText(
+                                this,
+                                "Native 60 FPS start failed: ${error.localizedMessage}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
+                )
+            }
+
+            if (previewSize != null) {
+                graphicsEngine.prepareNativeCamera2PreviewSurface(previewSize) { surfaceResult ->
+                    startNativeRecording(surfaceResult.getOrNull())
                 }
-            )
+            } else {
+                startNativeRecording(null)
+            }
             return
         }
 
@@ -1233,42 +1425,68 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopVideoRecording() {
+        if (camera2ProCaptureEngine.isRecording) {
+            videoRecordingEngine.markExternalRecordingFinalizing()
+            camera2ProCaptureEngine.stop60FpsRecording { result ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        cameraEngine.bindCamera(
+                            this,
+                            settingsManager.state.value,
+                            targetCameraId = cameraEngine.activeCameraId.value
+                        )
+                        updateActiveLensMeta()
+                    }
+                    videoRecordingEngine.completeExternalRecording(result) { saved ->
+                        handleVideoSaveResult(saved)
+                    }
+                }
+            }
+            return
+        }
+
         videoRecordingEngine.stopRecording(
             detachSurfaceCallback = {
                 graphicsEngine.attachVideoEncoderSurface(null, 1, 1, null)
             },
-            onSaved = { res ->
-                runOnUiThread {
-                    res.onSuccess {
-                        val report = videoRecordingEngine.lastOutputVerification
-                        val message = report?.let { verified ->
-                            val fpsText = verified.averageFrameRate?.let {
-                                String.format(java.util.Locale.US, "%.1f", it)
-                            } ?: "--"
-                            val resolutionText = if (verified.isUhd4k) {
-                                "4K UHD"
-                            } else {
-                                "${verified.width}x${verified.height}"
-                            }
-                            when {
-                                verified.verified4k60 ->
-                                    "Verified 4K 60 FPS • $fpsText FPS average"
-                                verified.requestedFps >= 60 && verified.isUhd4k ->
-                                    "Saved 4K UHD • $fpsText FPS average; 60 FPS was not sustained"
-                                verified.requestedFps >= 60 ->
-                                    "Saved $resolutionText • $fpsText FPS average; 60 FPS was not sustained"
-                                else ->
-                                    "Video saved • $resolutionText • $fpsText FPS average"
-                            }
-                        } ?: "Video saved; output metadata could not be verified."
-                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                        refreshGalleryThumbnail()
-                    }.onFailure { err ->
-                        Toast.makeText(this, "Save failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
-                }
+            onSaved = { result ->
+                runOnUiThread { handleVideoSaveResult(result) }
             }
         )
+    }
+
+    private fun handleVideoSaveResult(result: Result<android.net.Uri?>) {
+        result.onSuccess {
+            val report = videoRecordingEngine.lastOutputVerification
+            val message = report?.let { verified ->
+                val fpsText = verified.averageFrameRate?.let {
+                    String.format(java.util.Locale.US, "%.1f", it)
+                } ?: "--"
+                val resolutionText = if (verified.isUhd4k) {
+                    "4K UHD"
+                } else {
+                    "${verified.width}x${verified.height}"
+                }
+                when {
+                    verified.verified4k60 ->
+                        "Verified 4K 60 FPS • $fpsText FPS average"
+                    verified.requestedFps >= 60 && verified.isUhd4k ->
+                        "Saved 4K UHD • $fpsText FPS average; 60 FPS was not sustained"
+                    verified.requestedFps >= 60 ->
+                        "Saved $resolutionText • $fpsText FPS average; 60 FPS was not sustained"
+                    else ->
+                        "Video saved • $resolutionText • $fpsText FPS average"
+                }
+            } ?: "Video saved; output metadata could not be verified."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            refreshGalleryThumbnail()
+        }.onFailure { error ->
+            Toast.makeText(
+                this,
+                "Save failed: ${error.localizedMessage}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun cycleFlashOrTorch() {
@@ -1287,8 +1505,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSettingsDialog() {
-        if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
-            Toast.makeText(this, "Stop recording before changing video format settings.", Toast.LENGTH_SHORT).show()
+        if (nativeCamera2StartPending || nativeCamera2PhotoPending ||
+            videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+        ) {
+            Toast.makeText(this, "Finish the current capture before changing settings.", Toast.LENGTH_SHORT).show()
             return
         }
         SettingsSheetHelper.show(
@@ -1298,7 +1518,7 @@ class MainActivity : AppCompatActivity() {
             report = cameraEngine.capabilityReport.value,
             actualPreviewResolution = cameraEngine.getBoundPreviewResolution(),
             negotiatedFrameRateRange = cameraEngine.getNegotiatedFrameRateRange(),
-            maximumResolutionJpegAvailable = cameraEngine.isMaximumResolutionJpegAvailable(),
+            maximumResolutionJpegAvailable = cameraEngine.hasNative48MpJpegCapture(),
             fullSensorRawJpegAvailable = cameraEngine.isFullSensorRawJpegAvailable(),
             onRebindRequested = {
                 cameraEngine.bindCamera(this, settingsManager.state.value)
@@ -1577,6 +1797,7 @@ class MainActivity : AppCompatActivity() {
         aiEngine.release()
         imageEnhancementEngine.release()
         graphicsEngine.release()
+        camera2ProCaptureEngine.release()
         cameraEngine.release()
         performanceManager.release()
     }

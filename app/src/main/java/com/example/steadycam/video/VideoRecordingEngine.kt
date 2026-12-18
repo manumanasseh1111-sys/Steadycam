@@ -335,6 +335,65 @@ class VideoRecordingEngine(
         }
     }
 
+    /**
+     * Bridges a recording owned by Camera2 + MediaRecorder into the existing
+     * recording state flow, timer, HUD, and output-verification UI.
+     */
+    fun markExternalRecordingStarted(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateMbps: Int,
+        audioEnabled: Boolean,
+        encoderName: String
+    ) {
+        if (isRecordingFlag.get()) return
+        lastOutputVerification = null
+        activeRequestedFps = fps
+        isPausedFlag.set(false)
+        isRecordingFlag.set(true)
+        accumulatedDurationMs = 0L
+        activeSegmentStartWallMs = SystemClock.elapsedRealtime()
+        performanceManager.resetRecordingCounters()
+        performanceManager.setVideoStreamInfo(
+            "${width}x${height}@${fps} (${encoderName})",
+            bitrateMbps * 1_000_000
+        )
+        _state.value = RecordingUiState(
+            status = RecordingStatus.RECORDING,
+            durationMs = 0L,
+            audioEnabled = audioEnabled,
+            resolutionLabel = if (maxOf(width, height) >= 3840) {
+                "4K UHD"
+            } else {
+                "${minOf(width, height)}p"
+            },
+            fps = fps,
+            bitrateMbps = bitrateMbps,
+            encoderName = encoderName
+        )
+    }
+
+    fun markExternalRecordingFinalizing() {
+        if (!isRecordingFlag.get()) return
+        isRecordingFlag.set(false)
+        isPausedFlag.set(false)
+        _state.value = _state.value.copy(status = RecordingStatus.FINALIZING)
+    }
+
+    fun completeExternalRecording(
+        result: Result<Uri?>,
+        onSaved: (Result<Uri?>) -> Unit
+    ) {
+        lastOutputVerification = result.getOrNull()?.let { uri ->
+            inspectVideoOutput(uri, activeRequestedFps)
+        }
+        isRecordingFlag.set(false)
+        isPausedFlag.set(false)
+        _state.value = RecordingUiState(status = RecordingStatus.IDLE)
+        onSaved(result)
+    }
+
     private fun inspectVideoOutput(
         uri: Uri,
         requestedFps: Int

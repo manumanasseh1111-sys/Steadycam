@@ -1215,6 +1215,110 @@ class CameraEngine(
         }
     }
 
+    /**
+     * Returns the real Camera2 JPEG output for a full-resolution rear main-camera still.
+     * Prefer the maximum-resolution pixel array when exposed; otherwise use a standard
+     * 48MP JPEG stream. Physical auxiliary lenses are intentionally excluded.
+     */
+    fun getNative48MpCaptureConfig(): Native48MpCaptureConfig? {
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+
+        val maximumResolution = if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            lens.supportsUltraHighResolutionSensor
+        ) {
+            lens.maximumResolutionPhotoSizes
+                .filter { it.width.toLong() * it.height >= MIN_48MP_PIXELS }
+                .maxByOrNull { it.width.toLong() * it.height }
+        } else null
+
+        val standardResolution = lens.supportedPhotoSizes
+            .filter { it.width.toLong() * it.height >= MIN_48MP_PIXELS }
+            .maxByOrNull { it.width.toLong() * it.height }
+
+        val selected = maximumResolution ?: standardResolution ?: return null
+        return Native48MpCaptureConfig(
+            cameraId = lens.logicalCameraId,
+            size = selected,
+            maximumResolutionPixelMode = maximumResolution != null
+        )
+    }
+
+    fun hasNative48MpJpegCapture(): Boolean =
+        getNative48MpCaptureConfig() != null
+
+    /**
+     * Only returns a MediaRecorder stream size that Camera2 reports can run at
+     * 60 FPS. The setting UI may downgrade the requested resolution before capture.
+     */
+    fun getNative60FpsRecordingSize(settings: CameraSettingsState): Size? {
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+
+        val requestedWidth = settings.resolution.width
+        val requestedHeight = settings.resolution.height
+        val requestedArea = requestedWidth.toLong() * requestedHeight
+        val sizes = lens.supported60FpsRecordingSizes.filter { size ->
+            val ratio = maxOf(size.width, size.height).toDouble() /
+                minOf(size.width, size.height).coerceAtLeast(1)
+            kotlin.math.abs(ratio - (16.0 / 9.0)) < 0.08
+        }
+        return sizes.firstOrNull {
+            (it.width == requestedWidth && it.height == requestedHeight) ||
+                (it.width == requestedHeight && it.height == requestedWidth)
+        } ?: sizes
+            .filter { it.width.toLong() * it.height <= requestedArea }
+            .maxByOrNull { it.width.toLong() * it.height }
+    }
+
+    fun getNative60FpsPreviewSize(): Size? {
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+        val sizes = lens.supported60FpsSizes
+        return sizes.firstOrNull { it.width == 1920 && it.height == 1080 }
+            ?: sizes.firstOrNull { it.width == 1080 && it.height == 1920 }
+            ?: sizes
+                .filter {
+                    maxOf(it.width, it.height) <= 1920 &&
+                        minOf(it.width, it.height) <= 1080
+                }
+                .maxByOrNull { it.width.toLong() * it.height }
+    }
+
+    /**
+     * Prefer a fixed 60-60 AE target. If only an adaptive range reaching 60
+     * is exposed, use its narrowest range and let the saved MP4 verification
+     * report whether the scene actually sustained 60 FPS.
+     */
+    fun getNative60FpsAeRange(): Range<Int>? {
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+        val ranges = lens.supportedFpsRanges
+        return ranges.firstOrNull {
+            it.lower == 60 && it.upper == 60
+        } ?: ranges
+            .filter { it.lower < 60 && it.upper >= 60 }
+            .minByOrNull { it.upper - it.lower }
+    }
+
+    /**
+     * Release CameraX's ownership before opening the same device through Camera2.
+     * The selected lens and the GL preview engine remain available for rebinding.
+     */
+    fun unbindCameraXForNativeCapture() {
+        runCatching { cameraProvider?.unbindAll() }
+        boundCamera = null
+        preview = null
+        imageCapture = null
+        directVideoCaptureUseCase = null
+        directVideoCapture60Ready = false
+        negotiatedFrameRateRange = null
+        maximumResolutionJpegAvailable = false
+        fullSensorRawJpegAvailable = false
+        fullSensorRawJpegCaptureEnabled = false
+    }
+
     private fun buildSelectorForLens(lens: CameraLensInfo): CameraSelector {
         val facing =
             if (lens.isFront) {
