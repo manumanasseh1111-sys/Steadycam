@@ -195,9 +195,39 @@ class Camera2Controller(
     fun configureImageCaptureQuality(
         builder: androidx.camera.core.ImageCapture.Builder,
         lens: CameraLensInfo?,
-        maximumResolutionMode: Boolean = false
+        maximumResolutionMode: Boolean = false,
+        exposureState: ManualControlsState? = null
     ) {
         val extender = Camera2Interop.Extender(builder)
+
+        // Carry the current exposure mode into the still-capture request as well
+        // as the repeating preview request. This prevents a stale AE lock/manual
+        // state from producing a still that does not match the live exposure.
+        exposureState?.let { state ->
+            if (state.isAutoExposure || lens?.supportsManualSensor != true) {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_LOCK,
+                    state.aeLocked
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    state.evIndex
+                )
+            } else {
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_MODE,
+                    CameraMetadata.CONTROL_AE_MODE_OFF
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.SENSOR_SENSITIVITY,
+                    state.manualIso
+                )
+                extender.setCaptureRequestOption(
+                    CaptureRequest.SENSOR_EXPOSURE_TIME,
+                    state.manualShutterNs
+                )
+            }
+        }
 
         // Android 12+ exposes a separate maximum-resolution sensor pixel mode
         // on some devices. CameraX's RAW+JPEG path is required to select it.
