@@ -32,7 +32,13 @@ jobs:
           packages: platform-tools
 
       - name: Install Android SDK platform
-        run: sdkmanager "platforms;android-37"
+        run: |
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+          # Android API 37 is distributed as android-37.0, while AGP resolves
+          # compileSdk 37 against the canonical android-37 directory name.
+          if [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
