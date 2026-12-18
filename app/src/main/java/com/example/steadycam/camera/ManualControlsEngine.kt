@@ -53,7 +53,7 @@ object CameraZoomPresets {
         opticalFactorFromLabel(lens?.label.orEmpty())
 
     fun opticalFactorFromLabel(label: String): Float {
-        val match = Regex("""(?i)(\\d+(?:\\.\\d+)?)x""").find(label) ?: return 1f
+        val match = Regex("""(?i)(\d+(?:\.\d+)?)x""").find(label) ?: return 1f
         return match.groupValues[1].toFloatOrNull()
             ?.takeIf { it.isFinite() && it > 0f }
             ?: 1f
@@ -61,9 +61,11 @@ object CameraZoomPresets {
 
     fun bestLensForPreset(lenses: List<CameraLensInfo>, requestedRatio: Float): CameraLensInfo? {
         val rear = lenses.filterNot { it.isFront }
-        return rear
-            .filter { opticalFactor(it) <= requestedRatio + 0.01f }
-            .maxByOrNull { opticalFactor(it) }
+        val compatibleOpticalLenses = rear.filter {
+            opticalFactor(it) <= requestedRatio + 0.01f
+        }
+        if (requestedRatio < 0.8f && compatibleOpticalLenses.isEmpty()) return null
+        return compatibleOpticalLenses.maxByOrNull { opticalFactor(it) }
             ?: rear.minByOrNull { abs(opticalFactor(it) - requestedRatio) }
     }
 }
