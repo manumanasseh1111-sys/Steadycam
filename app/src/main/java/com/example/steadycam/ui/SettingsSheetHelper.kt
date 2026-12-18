@@ -106,11 +106,19 @@ object SettingsSheetHelper {
                 it.width == resolvedCurrentSize.width && it.height == resolvedCurrentSize.height
             }
 
+        val constrainedSessionHas60 = activeLens?.constrainedHighSpeedVideoModes.orEmpty().any { mode ->
+            val rangeText = mode.substringAfter('@').substringBefore("fps")
+            val limits = rangeText.split('-').mapNotNull { it.toIntOrNull() }
+            limits.size == 2 && limits[0] <= 60 && limits[1] >= 60
+        }
         rb60.text = when {
             can60AtCurrentResolution -> "60 FPS"
             any60Fps -> "60 FPS (auto lower resolution)"
-            else -> "60 FPS (Unavailable)"
+            constrainedSessionHas60 -> "60 FPS (special session required)"
+            else -> "60 FPS (not exposed by Camera2)"
         }
+        // Constrained high-speed modes require a distinct Camera2 session, not
+        // a normal CameraX Preview session. Do not enable this until that path is bound.
         rb60.isEnabled = any60Fps
         if (current.targetFps == 60 && any60Fps) rb60.isChecked = true else rb30.isChecked = true
 
