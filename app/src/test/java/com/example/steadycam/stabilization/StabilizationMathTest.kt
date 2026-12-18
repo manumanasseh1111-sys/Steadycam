@@ -230,6 +230,51 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun gyroAxesMapThroughIdentityCameraTextureTransform() {
+        val identity = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f
+        )
+        val out = FloatArray(2)
+
+        val mapped = StabilizationEngine.mapGyroMotionToImageAxes(
+            deviceYaw = 0.4f,
+            devicePitch = -0.2f,
+            textureMatrix = identity,
+            out = out
+        )
+
+        assertTrue(mapped)
+        assertEquals(0.4f, out[0], 0.0001f)
+        assertEquals(-0.2f, out[1], 0.0001f)
+    }
+
+    @Test
+    fun gyroAxesSwapAndChangeSignForRotatedCameraTexture() {
+        // A 90-degree rotation in the 2D camera texture transform.
+        val rotated = floatArrayOf(
+            0f, 1f, 0f, 0f,
+            -1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f
+        )
+        val out = FloatArray(2)
+
+        val mapped = StabilizationEngine.mapGyroMotionToImageAxes(
+            deviceYaw = 1f,
+            devicePitch = 0f,
+            textureMatrix = rotated,
+            out = out
+        )
+
+        assertTrue(mapped)
+        assertEquals(0f, out[0], 0.0001f)
+        assertEquals(-1f, out[1], 0.0001f)
+    }
+
+    @Test
     fun gyroStabilizationDeadbandRemovesTinyAngularNoise() {
         assertEquals(
             0f,
