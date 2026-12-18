@@ -170,6 +170,80 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun gyroIntegrationUsesRealSampleTimestamps() {
+        val samples = (0..4).map { index ->
+            MotionSample(
+                timestampNs = index * 10_000_000L,
+                x = 1f,
+                y = 2f,
+                z = -0.5f
+            )
+        }
+
+        val delta = GyroscopeMath.integrate(
+            samples = samples,
+            fromNs = 5_000_000L,
+            toNs = 35_000_000L
+        )
+
+        assertEquals(0.03f, delta.x, 0.0001f)
+        assertEquals(0.06f, delta.y, 0.0001f)
+        assertEquals(-0.015f, delta.z, 0.0001f)
+    }
+
+    @Test
+    fun gyroIntegrationRejectsLongSensorGapsInsteadOfInventingMotion() {
+        val samples = listOf(
+            MotionSample(0L, 3f, 3f, 3f),
+            MotionSample(80_000_000L, 3f, 3f, 3f)
+        )
+
+        val delta = GyroscopeMath.integrate(
+            samples = samples,
+            fromNs = 0L,
+            toNs = 80_000_000L
+        )
+
+        assertEquals(0f, delta.x, 0f)
+        assertEquals(0f, delta.y, 0f)
+        assertEquals(0f, delta.z, 0f)
+    }
+
+    @Test
+    fun gyroIntegrationRejectsDroppedFrameWindows() {
+        val samples = listOf(
+            MotionSample(0L, 5f, 5f, 5f),
+            MotionSample(20_000_000L, 5f, 5f, 5f),
+            MotionSample(40_000_000L, 5f, 5f, 5f),
+            MotionSample(160_000_000L, 5f, 5f, 5f)
+        )
+
+        val delta = GyroscopeMath.integrate(
+            samples = samples,
+            fromNs = 0L,
+            toNs = 160_000_000L
+        )
+
+        assertEquals(0f, delta.x, 0f)
+        assertEquals(0f, delta.y, 0f)
+        assertEquals(0f, delta.z, 0f)
+    }
+
+    @Test
+    fun gyroStabilizationDeadbandRemovesTinyAngularNoise() {
+        assertEquals(
+            0f,
+            StabilizationEngine.applyAngularDeadband(0.002f, 0.0035f),
+            0f
+        )
+        assertEquals(
+            0.0065f,
+            StabilizationEngine.applyAngularDeadband(0.01f, 0.0035f),
+            0.00001f
+        )
+    }
+
+    @Test
     fun angleNormalizationWrapsWithinMinusPiToPi() {
         val wrapped = HorizonLockEngine.normalizeAngleRad((3.0 * PI).toFloat())
         assertTrue(wrapped <= PI.toFloat() + 0.001f && wrapped >= -PI.toFloat() - 0.001f)
