@@ -29,8 +29,8 @@ data class MotionDelta(
  * samples. Gaps are rejected rather than stretching one sample across a frame.
  */
 object GyroscopeMath {
-    private const val MAX_SAMPLE_GAP_NS = 40_000_000L
-    private const val MAX_FINAL_HOLD_NS = 12_000_000L
+    private const val MAX_SAMPLE_GAP_NS = 25_000_000L
+    private const val MAX_FINAL_HOLD_NS = 15_000_000L
     private const val MAX_FRAME_GAP_NS = 100_000_000L
 
     fun integrate(
@@ -126,6 +126,8 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
         sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
+    private val orientationMaxExtrapolationNs = 25_000_000L
+
     private val rotationMatrix = FloatArray(9)
     private val orientationLock = Any()
     private val orientationTimestamps = LongArray(MAX_ORIENTATION_SAMPLES)
@@ -218,11 +220,18 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
             }
             Sensor.TYPE_GYROSCOPE,
             Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> {
+                // TYPE_GYROSCOPE_UNCALIBRATED carries estimated bias in
+                // values[3..5]. Integrating that bias as real motion causes slow
+                // drift and visible EIS wobble, so subtract it before buffering.
+                val isUncalibrated = event.sensor.type == Sensor.TYPE_GYROSCOPE_UNCALIBRATED
+                val biasX = if (isUncalibrated && event.values.size >= 6) event.values[3] else 0f
+                val biasY = if (isUncalibrated && event.values.size >= 6) event.values[4] else 0f
+                val biasZ = if (isUncalibrated && event.values.size >= 6) event.values[5] else 0f
                 val sample = MotionSample(
                     timestampNs = event.timestamp,
-                    x = event.values[0],
-                    y = event.values[1],
-                    z = event.values[2]
+                    x = event.values[0] - biasX,
+                    y = event.values[1] - biasY,
+                    z = event.values[2] - biasZ
                 )
                 synchronized(gyroLock) {
                     if (gyroBuffer.size >= MAX_BUFFER_SAMPLES) {
@@ -265,6 +274,15 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
                     MAX_ORIENTATION_SAMPLES
             val oldestTimestamp = orientationTimestamps[oldestIndex]
             val newestTimestamp = orientationTimestamps[orientationHead]
+
+            // Never reuse an old orientation indefinitely. Camera/sensor clocks
+            // can be close but not identical on every vendor pipeline; stale samples
+            // create visible lag and then sudden catch-up when a new event arrives.
+            if (timestampNs < oldestTimestamp - orientationMaxExtrapolationNs ||
+                timestampNs > newestTimestamp + orientationMaxExtrapolationNs
+            ) {
+                return false
+            }
 
             if (timestampNs <= oldestTimestamp) {
                 out[0] = orientationUpX[oldestIndex]
