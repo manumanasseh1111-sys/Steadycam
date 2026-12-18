@@ -43,6 +43,9 @@ class StabilizationEngine(
     private var smoothedPitch: Float = 0f
     private var smoothedRoll: Float = 0f
 
+    // Reused frame-local output buffer for the fused world-up orientation.
+    private val worldUpVector = FloatArray(3)
+
     @Volatile
     var currentCropPercent: Int = 0
         private set
@@ -75,7 +78,8 @@ class StabilizationEngine(
     fun computeTransformMatrix(
         frameTimestampNs: Long,
         isFrontCamera: Boolean,
-        outMatrix3: FloatArray
+        outMatrix3: FloatArray,
+        cameraRollSign: Float = 1f
     ) {
         val activeMode = mode
         if (!gyroProcessor.hasGyroscope) {
@@ -109,12 +113,30 @@ class StabilizationEngine(
             }
         }
 
-        val worldRollRad = horizonLockEngine.update(
-            dPitchRad = dPitch,
-            dRollRad = -dRoll,
-            accel = gyroProcessor.latestAccel,
-            timestampNs = frameTimestampNs
-        )
+        // Prefer a fused absolute orientation sample interpolated to this
+        // camera frame's timestamp. Keep the gyro + accelerometer path only
+        // for devices without a rotation-vector sensor.
+        val deviceRollRad = if (
+            gyroProcessor.worldUpVectorAt(frameTimestampNs, worldUpVector)
+        ) {
+            horizonLockEngine.updateFromWorldUpVector(
+                upX = worldUpVector[0],
+                upY = worldUpVector[1],
+                upZ = worldUpVector[2],
+                timestampNs = frameTimestampNs
+            )
+        } else {
+            horizonLockEngine.update(
+                dPitchRad = dPitch,
+                dRollRad = -dRoll,
+                accel = gyroProcessor.latestAccel,
+                timestampNs = frameTimestampNs
+            )
+        }
+
+        // The same phone roll can map to opposite image roll depending on
+        // the producer's SurfaceTexture orientation and front-camera mirror.
+        val worldRollRad = deviceRollRad * cameraRollSign
 
         if (activeMode == StabilizationMode.OFF || activeMode == StabilizationMode.HARDWARE_ONLY) {
             setIdentity(outMatrix3)
@@ -156,13 +178,9 @@ class StabilizationEngine(
             StabilizationMode.GYRO_CINEMATIC -> eisRoll
             StabilizationMode.HORIZON_LEVEL -> {
                 val maxTilt = Math.toRadians(45.0).toFloat()
-                val levelAngle = (-worldRollRad).coerceIn(-maxTilt, maxTilt)
-                levelAngle + eisRoll * 0.35f
+                worldRollRad.coerceIn(-maxTilt, maxTilt) + eisRoll * 0.35f
             }
-            StabilizationMode.HORIZON_LOCK -> {
-                val lockAngle = -worldRollRad
-                if (isFrontCamera) -lockAngle else lockAngle
-            }
+            StabilizationMode.HORIZON_LOCK -> worldRollRad
             else -> 0f
         }
 
