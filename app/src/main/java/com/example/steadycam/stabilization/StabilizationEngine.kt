@@ -255,7 +255,10 @@ class StabilizationEngine(
             .coerceIn(0.7f, 1.3f)
         // Use a time-constant filter instead of a fixed per-frame alpha. This
         // keeps the stabilizer's response consistent at 24/30/60 FPS.
-        val smoothingTimeConstant = (0.18f / profileGain).coerceIn(0.12f, 0.26f)
+        // A slightly longer time constant removes handheld micro-jitter more
+        // effectively while remaining frame-rate independent. The performance
+        // profile still scales the response for slower devices.
+        val smoothingTimeConstant = (0.22f / profileGain).coerceIn(0.16f, 0.30f)
         val followAlpha = if (dtTotalSec > 0f) {
             (1.0 - exp(-dtTotalSec.toDouble() / smoothingTimeConstant)).toFloat()
                 .coerceIn(0f, 0.45f)
@@ -319,7 +322,7 @@ class StabilizationEngine(
 
         val eisRoll = mapRollCorrectionToCameraImage(
             correctionRad = applyAngularDeadband(
-                (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f),
+                (smoothedRoll - integratedRoll).coerceIn(-0.20f, 0.20f),
                 thresholdRad = 0.0035f
             ) * stabilizationGain,
             cameraRollSign = cameraRollSign
@@ -331,15 +334,12 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // A true 360-degree lock needs a constant crop for every possible
-        // roll angle. A per-frame crop would make the scene zoom in and out
-        // while the phone rotates. The fixed diagonal-safe scale keeps framing
-        // stable and guarantees the sharp foreground covers the preview.
+        // Horizon Lock intentionally stays at native 1.0x scale. The shader
+        // mirrors the transformed source only where rotation exposes corners,
+        // instead of using the large diagonal-safe digital crop that degraded
+        // detail and field of view. Other EIS modes retain their edge-safe crop.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            computeCropScaleForFullHorizonLock(
-                maxShiftUv = 0f,
-                aspectRatio = aspectRatio
-            )
+            1f
         } else {
             computeCropScaleForTransform(
                 rotationRad = corrRollRad,
