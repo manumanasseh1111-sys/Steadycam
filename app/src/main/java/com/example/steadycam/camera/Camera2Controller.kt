@@ -377,8 +377,16 @@ class Camera2Controller(
 
         if (supported.isEmpty()) return null
 
-        // Never request a range that excludes the requested frame rate.
-        // Prefer a fixed range, then the narrowest variable range that contains it.
+        // For 60 FPS, only request a fixed 60-60 AE range. A 30-60 range
+        // lets auto exposure drop to 30 FPS in dim scenes, despite a 60 FPS UI label.
+        if (targetFps >= 60) {
+            return supported.firstOrNull {
+                it.lower == 60 && it.upper == 60
+            }
+        }
+
+        // At 30 FPS, prefer a fixed range; otherwise choose the narrowest
+        // supported range that contains 30.
         val compatible = supported.filter {
             it.lower <= targetFps && it.upper >= targetFps
         }
