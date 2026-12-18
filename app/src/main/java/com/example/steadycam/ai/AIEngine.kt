@@ -48,6 +48,9 @@ class AIEngine(
     var histogramEnabled: Boolean = false
 
     @Volatile
+    var exposureAssistEnabled: Boolean = true
+
+    @Volatile
     var isFrontCamera: Boolean = false
 
     var onSubjectFocusRequested: ((Float, Float) -> Unit)? = null
@@ -103,10 +106,13 @@ class AIEngine(
             (nowMs - lastAnalysisWallMs >= interval) && isBusy.compareAndSet(false, true)
 
         if (!shouldRunMl) {
-            if (histogramEnabled) {
+            if (histogramEnabled || exposureAssistEnabled) {
                 val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
                 val cur = _results.value
-                _results.value = cur.copy(histogramBins = bins, exposureAdvice = advice)
+                _results.value = cur.copy(
+                    histogramBins = if (histogramEnabled) bins else cur.histogramBins,
+                    exposureAdvice = advice
+                )
             }
             imageProxy.close()
             return
@@ -279,10 +285,17 @@ class AIEngine(
         val highRatio = clippedHigh.toFloat() / n
         val lowRatio = crushedLow.toFloat() / n
 
+        // Exposure compensation is expressed in Camera2 AE-compensation indices,
+        // not EV units. Strong clipping gets a larger correction so outdoor scenes
+        // recover quickly; smaller changes preserve highlight detail without pumping.
         val (evDelta, hint) = when {
-            highRatio > 0.12f -> -1 to "Highlights clipping (-EV)"
-            mean < 0.22f && lowRatio > 0.25f -> +1 to "Underexposed (+EV)"
-            mean > 0.78f -> -1 to "Bright scene (-EV)"
+            highRatio > 0.35f && mean > 0.60f -> -3 to "Severe highlight clipping (strong -EV)"
+            highRatio > 0.18f && mean > 0.58f -> -2 to "Highlights clipping (-EV)"
+            highRatio > 0.10f && mean > 0.62f -> -1 to "Bright highlights (-EV)"
+            mean < 0.20f && lowRatio > 0.35f -> +2 to "Very dark scene (+EV)"
+            mean < 0.24f && lowRatio > 0.22f -> +1 to "Underexposed (+EV)"
+            mean > 0.82f -> -2 to "Very bright scene (-EV)"
+            mean > 0.74f -> -1 to "Bright scene (-EV)"
             else -> 0 to "Balanced exposure"
         }
 
