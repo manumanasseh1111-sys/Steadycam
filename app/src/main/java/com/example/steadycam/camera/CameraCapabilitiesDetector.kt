@@ -301,17 +301,23 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     isHardwareEncoder(info)
             }
             .mapNotNull { info ->
-                runCatching {
-                    val caps = info.getCapabilitiesForType(mime)
-                    if (!caps.colorFormats.contains(
-                            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                        )
-                    ) {
-                        null
-                    } else {
-                        HardwareVideoEncoder(info, caps.videoCapabilities)
-                    }
-                }.getOrNull()
+                val caps: MediaCodecInfo.CodecCapabilities =
+                    runCatching { info.getCapabilitiesForType(mime) }
+                        .getOrNull() ?: return@mapNotNull null
+
+                // videoCapabilities is nullable in Android's platform API.
+                // A codec without it cannot encode a sized video stream, so skip it.
+                val videoCaps: MediaCodecInfo.VideoCapabilities =
+                    caps.videoCapabilities ?: return@mapNotNull null
+
+                if (!caps.colorFormats.contains(
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                    )
+                ) {
+                    null
+                } else {
+                    HardwareVideoEncoder(info, videoCaps)
+                }
             }
             .sortedBy { it.info.name }
             .toList()
