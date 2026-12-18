@@ -8,6 +8,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
@@ -205,7 +206,8 @@ class VideoRecordingEngine(
 
     private data class HardwareVideoEncoderCandidate(
         val info: MediaCodecInfo,
-        val codecCapabilities: MediaCodecInfo.CodecCapabilities
+        val codecCapabilities: MediaCodecInfo.CodecCapabilities,
+        val videoCapabilities: MediaCodecInfo.VideoCapabilities
     )
 
     private fun createHardwareVideoEncoder(
@@ -247,8 +249,11 @@ class VideoRecordingEngine(
                 continue
             }
 
+            // Android exposes this capability as nullable on some API levels.
+            // Ignore codecs whose video capabilities are absent instead of
+            // force-unwrapping a platform type.
             val videoCaps: MediaCodecInfo.VideoCapabilities =
-                codecCaps.videoCapabilities
+                codecCaps.videoCapabilities ?: continue
             val supportsRequestedMode = runCatching {
                 videoCaps.areSizeAndRateSupported(width, height, fps.toDouble()) ||
                     videoCaps.areSizeAndRateSupported(height, width, fps.toDouble())
@@ -258,7 +263,8 @@ class VideoRecordingEngine(
                 candidates.add(
                     HardwareVideoEncoderCandidate(
                         info = info,
-                        codecCapabilities = codecCaps
+                        codecCapabilities = codecCaps,
+                        videoCapabilities = videoCaps
                     )
                 )
             }
@@ -294,10 +300,10 @@ class VideoRecordingEngine(
         for (candidate: HardwareVideoEncoderCandidate in candidates) {
             val info: MediaCodecInfo = candidate.info
             val codecCaps: MediaCodecInfo.CodecCapabilities = candidate.codecCapabilities
-            val encoderCaps: MediaCodecInfo.EncoderCapabilities =
+            val encoderCaps: MediaCodecInfo.EncoderCapabilities? =
                 codecCaps.encoderCapabilities
             val videoCaps: MediaCodecInfo.VideoCapabilities =
-                codecCaps.videoCapabilities
+                candidate.videoCapabilities
 
             val bitrateRange = videoCaps.bitrateRange
             val effectiveBitrate = desiredBitrateBps.coerceIn(
@@ -313,9 +319,9 @@ class VideoRecordingEngine(
                 setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                if (encoderCaps.isBitrateModeSupported(
+                if (encoderCaps?.isBitrateModeSupported(
                         MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                    )
+                    ) == true
                 ) {
                     setInteger(
                         MediaFormat.KEY_BITRATE_MODE,
