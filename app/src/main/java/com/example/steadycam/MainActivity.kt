@@ -1048,6 +1048,7 @@ class MainActivity : AppCompatActivity() {
             activeLens = cameraEngine.getActiveLens(),
             report = cameraEngine.capabilityReport.value,
             actualPreviewResolution = cameraEngine.getBoundPreviewResolution(),
+            maximumResolutionJpegAvailable = cameraEngine.isMaximumResolutionJpegAvailable(),
             fullSensorRawJpegAvailable = cameraEngine.isFullSensorRawJpegAvailable(),
             onRebindRequested = {
                 cameraEngine.bindCamera(this, settingsManager.state.value)
