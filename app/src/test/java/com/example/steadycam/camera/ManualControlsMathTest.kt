@@ -43,18 +43,46 @@ class ManualControlsMathTest {
     }
 
     @Test
-    fun leavingPhysicalUltraWideReturnsToLogicalCameraForNormalZooms() {
+    fun returnsToMainCameraFromPhysicalUltraWideForNormalZooms() {
         assertTrue(
-            CameraZoomPresets.shouldUseLogicalParentForPreset("physical-wide", 0.6f, 1.0f)
+            CameraZoomPresets.shouldReturnToMainCameraForPreset(
+                "physical-wide", 0.6f, 0.6f, 1.0f
+            )
         )
         assertTrue(
-            CameraZoomPresets.shouldUseLogicalParentForPreset("physical-wide", 0.6f, 2.5f)
+            CameraZoomPresets.shouldReturnToMainCameraForPreset(
+                "physical-wide", 0.6f, 0.6f, 2.5f
+            )
+        )
+    }
+
+    @Test
+    fun returnsToMainCameraFromStandaloneUltraWideWithoutPhysicalId() {
+        assertTrue(
+            CameraZoomPresets.shouldReturnToMainCameraForPreset(
+                null, 0.6f, 0.6f, 1.5f
+            )
+        )
+        // Some OEM routes report a generic 1x lens label while the active
+        // camera is actually running at the ultra-wide 0.6x logical ratio.
+        assertTrue(
+            CameraZoomPresets.shouldReturnToMainCameraForPreset(
+                null, 1.0f, 0.6f, 2.5f
+            )
+        )
+    }
+
+    @Test
+    fun doesNotReturnToMainCameraWhenAlreadyOnNormalCameraOrRequestingUltraWide() {
+        assertTrue(
+            !CameraZoomPresets.shouldReturnToMainCameraForPreset(
+                null, 1.0f, 1.0f, 1.5f
+            )
         )
         assertTrue(
-            !CameraZoomPresets.shouldUseLogicalParentForPreset("physical-wide", 0.6f, 0.6f)
-        )
-        assertTrue(
-            !CameraZoomPresets.shouldUseLogicalParentForPreset(null, 1.0f, 1.5f)
+            !CameraZoomPresets.shouldReturnToMainCameraForPreset(
+                "physical-wide", 0.6f, 0.6f, 0.6f
+            )
         )
     }
 
