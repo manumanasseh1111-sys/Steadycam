@@ -99,15 +99,10 @@ object CinematicShaders {
             in vec2 vScreenUv;
             out vec4 fragColor;
 
-            bool isInsideSourceFrame(vec2 uv) {
-                // Tiny tolerance absorbs sub-pixel producer-matrix rounding only.
-                return all(greaterThanEqual(uv, vec2(-0.0001))) &&
-                       all(lessThanEqual(uv, vec2(1.0001)));
-            }
-
             vec3 sampleSource(vec2 uv) {
-                // Neighbour taps are edge-clamped; the main output is explicitly
-                // masked below when stabilization exposes pixels beyond the sensor.
+                // The widened optical source and rotation-safe crop keep output
+                // samples inside the captured frame. Clamp only absorbs tiny
+                // sub-pixel producer-transform rounding at the sensor boundary.
                 return texture(uSourceTex, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
             }
 
@@ -181,13 +176,9 @@ object CinematicShaders {
             }
 
             void main() {
-                // A full 360-degree rotation at native 1x can expose areas the
-                // sensor never captured. Keep a single coherent frame: those areas
-                // remain black rather than reflecting or duplicating image content.
-                if (!isInsideSourceFrame(vTexCoord)) {
-                    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-                    return;
-                }
+                // Every output pixel comes from one wide-angle camera frame.
+                // The rotation-safe crop is applied before this sample; no mirror,
+                // blurred fill, second camera layer or black-corner patch is used.
                 vec3 orig = sampleSource(vTexCoord);
 
                 if (uCompareEnabled == 1) {

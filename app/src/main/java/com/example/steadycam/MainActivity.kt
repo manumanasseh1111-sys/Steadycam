@@ -101,6 +101,8 @@ class MainActivity : AppCompatActivity() {
     private var colorGradeParams = ColorGradeParams()
     private var cameraStarted = false
     private var lastAutoEvMs = 0L
+    private var preHorizonLockCameraId: String? = null
+    private var preHorizonLockZoomRatio: Float? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -228,8 +230,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.glCameraView.onPinchZoomScale = { scaleFactor ->
-            val currentZoom = manualControlsEngine.state.value.zoomRatio
-            cameraEngine.setZoomRatio(currentZoom * scaleFactor)
+            if (settingsManager.state.value.stabilizationMode != StabilizationMode.HORIZON_LOCK) {
+                val currentZoom = manualControlsEngine.state.value.zoomRatio
+                cameraEngine.setZoomRatio(currentZoom * scaleFactor)
+            }
         }
 
         binding.seekZoomPreset.setOnSeekBarChangeListener(simpleSeekListener { progress, fromUser ->
@@ -544,14 +548,26 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
             }
-            StabilizationMode.HORIZON_LEVEL,
-            StabilizationMode.HORIZON_LOCK -> {
+            StabilizationMode.HORIZON_LEVEL -> {
                 val hasAbsoluteOrientation = gyroProcessor.hasHorizonOrientation
                 val hasFallbackFusion = gyroProcessor.hasGyroscope && gyroProcessor.hasAccelerometer
                 if (!hasAbsoluteOrientation && !hasFallbackFusion) {
                     "Horizon correction requires a rotation-vector sensor, or both gyroscope and accelerometer."
                 } else {
                     null
+                }
+            }
+            StabilizationMode.HORIZON_LOCK -> {
+                if (cameraEngine.getActiveLens()?.isFront == true) {
+                    "Horizon Lock requires the rear camera."
+                } else {
+                    val hasAbsoluteOrientation = gyroProcessor.hasHorizonOrientation
+                    val hasFallbackFusion = gyroProcessor.hasGyroscope && gyroProcessor.hasAccelerometer
+                    if (!hasAbsoluteOrientation && !hasFallbackFusion) {
+                        "Horizon Lock requires a rotation-vector sensor, or both gyroscope and accelerometer."
+                    } else {
+                        null
+                    }
                 }
             }
         }
@@ -607,27 +623,66 @@ class MainActivity : AppCompatActivity() {
                     val previousMode = settingsManager.state.value.stabilizationMode
                     if (mode == previousMode) return@setOnClickListener
 
-                    // Camera2 configures OIS when the use case is bound for every
-                    // non-OFF mode, and adds device EIS only in HARDWARE_ONLY.
-                    // Rebind whenever either request setting changes.
+                    val activeLens = cameraEngine.getActiveLens()
+                    val activeZoom = manualControlsEngine.state.value.zoomRatio
+                    var targetCameraId = activeLens?.cameraId
+                    var targetZoom = activeZoom
+                    val enteringHorizonLock =
+                        mode == StabilizationMode.HORIZON_LOCK &&
+                            previousMode != StabilizationMode.HORIZON_LOCK
+                    val leavingHorizonLock =
+                        previousMode == StabilizationMode.HORIZON_LOCK &&
+                            mode != StabilizationMode.HORIZON_LOCK
+
+                    if (enteringHorizonLock) {
+                        preHorizonLockCameraId = activeLens?.cameraId
+                        preHorizonLockZoomRatio = activeZoom
+                        val ultraWide = CameraZoomPresets.bestLensForPreset(
+                            cameraEngine.capabilityReport.value?.lenses.orEmpty(),
+                            0.6f
+                        )
+                        if (ultraWide != null) targetCameraId = ultraWide.cameraId
+                        // A logical multi-camera HAL can expose ultra-wide through
+                        // a sub-1x zoom ratio even when it has no separate camera ID.
+                        targetZoom = 0.6f
+                    } else if (leavingHorizonLock) {
+                        targetCameraId = preHorizonLockCameraId ?: activeLens?.cameraId
+                        targetZoom = preHorizonLockZoomRatio ?: 1f
+                    }
+
+                    // Camera2 configures OIS for non-OFF modes and device EIS only
+                    // for HARDWARE_ONLY. Keep one bind when lens or mode requires it.
                     val needsRebind =
                         (mode == StabilizationMode.OFF) !=
                             (previousMode == StabilizationMode.OFF) ||
                         (mode == StabilizationMode.HARDWARE_ONLY) !=
                             (previousMode == StabilizationMode.HARDWARE_ONLY)
+                    val lensChanged = targetCameraId != activeLens?.cameraId
 
                     stabilizationEngine.mode = mode
                     settingsManager.update { it.copy(stabilizationMode = mode) }
+                    val updatedSettings = settingsManager.state.value
 
-                    // Horizon Lock now stays at native 1.0x scale and fills
-                    // exposed corners from the same transformed frame. It no longer
-                    // needs to switch to an ultrawide lens, preserving the user's
-                    // selected camera and its optical image quality.
-                    rebuildStabModeButtons()
-                    if (needsRebind) {
-                        cameraEngine.bindCamera(this@MainActivity, settingsManager.state.value)
+                    if (lensChanged || needsRebind) {
+                        cameraEngine.bindCamera(
+                            this@MainActivity,
+                            updatedSettings,
+                            targetCameraId,
+                            targetZoom
+                        )
                         updateActiveLensMeta()
+                    } else if (kotlin.math.abs(targetZoom - activeZoom) > 0.001f) {
+                        val appliedZoom = cameraEngine.setZoomRatio(targetZoom)
+                        if (enteringHorizonLock && appliedZoom > 0.75f) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "This OnePlus camera driver does not expose 0.6x to CameraX. Horizon Lock will use a tighter crop.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
+
+                    rebuildStabModeButtons()
                 }
             }
             binding.stabModesRow.addView(chip)
@@ -817,7 +872,7 @@ class MainActivity : AppCompatActivity() {
             append("\nSensors: ${stabilizationSensorSummary()}")
             if (unavailableReason != null) append("\nUnavailable: $unavailableReason")
             if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
-                append("\nUses one native 1.0x image. Uncaptured outer corners stay black; no mirrored duplicate, second layer or digital zoom is added.")
+                append("\nUses the widest rear source available (0.6x when exposed by CameraX), then applies a rotation-safe crop to keep one real frame. No mirrored or blurred duplicate layer.")
             }
         }
         performanceManager.setProfile(s.performanceProfile)
@@ -1142,15 +1197,43 @@ class MainActivity : AppCompatActivity() {
         if (cameraStarted) return
         cameraStarted = true
         graphicsEngine.start()
-        cameraEngine.initializeCapabilities()
+        val capabilityReport = cameraEngine.initializeCapabilities()
         rebuildStabModeButtons()
-        cameraEngine.bindCamera(this, settingsManager.state.value)
+        val startupSettings = settingsManager.state.value
+        var startupCameraId = cameraEngine.activeCameraId.value
+        var startupZoom: Float? = null
+        if (startupSettings.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+            val defaultLens = cameraEngine.getActiveLens()
+            preHorizonLockCameraId = defaultLens?.cameraId
+            preHorizonLockZoomRatio = 1f
+            val ultraWide = CameraZoomPresets.bestLensForPreset(
+                capabilityReport.lenses,
+                0.6f
+            )
+            if (ultraWide != null) startupCameraId = ultraWide.cameraId
+            // Ask a logical multi-camera HAL for its ultra-wide optical range too.
+            startupZoom = 0.6f
+        }
+        cameraEngine.bindCamera(
+            this,
+            startupSettings,
+            targetCameraId = startupCameraId,
+            initialLogicalZoomRatio = startupZoom
+        )
         buildLensButtons()
         updateActiveLensMeta()
         refreshGalleryThumbnail()
     }
 
     private fun applyZoomPreset(index: Int) {
+        if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+            Toast.makeText(
+                this,
+                "Horizon Lock keeps the widest camera source selected. Turn it off to change zoom.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val requested = CameraZoomPresets.presetAt(index)
         val currentLens = cameraEngine.getActiveLens() ?: return
         val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
@@ -1215,6 +1298,14 @@ class MainActivity : AppCompatActivity() {
                 )
                 setOnClickListener {
                     if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) return@setOnClickListener
+                    if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Turn off Horizon Lock before changing lenses.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@setOnClickListener
+                    }
                     cameraEngine.selectLens(lens.cameraId, this@MainActivity, settingsManager.state.value)
                     buildLensButtons()
                     updateActiveLensMeta()

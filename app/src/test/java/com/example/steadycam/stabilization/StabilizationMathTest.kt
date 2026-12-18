@@ -59,21 +59,30 @@ class StabilizationMathTest {
     }
 
     @Test
-    fun horizonLockUsesNativeScaleToAvoidDigitalZoom() {
-        assertEquals(
-            "Horizon Lock must not digitally crop the source image",
-            1f,
-            StabilizationEngine.HORIZON_LOCK_NATIVE_SCALE,
-            0f
+    fun horizonLockUsesRotationSafeCropForExpandedWideAngleSource() {
+        val portraitAspect = 9f / 16f
+        val scaleAtZero = StabilizationEngine.computeCropScaleForTransform(
+            0f, 0f, 0f, portraitAspect
+        )
+        val scaleAtNinety = StabilizationEngine.computeCropScaleForTransform(
+            (PI / 2.0).toFloat(), 0f, 0f, portraitAspect
+        )
+        val effectiveMainCameraEquivalent = 0.6f * scaleAtNinety
+
+        assertEquals(1f, scaleAtZero, 0.001f)
+        assertTrue("A 90-degree roll needs a safety crop from the wide frame", scaleAtNinety > 1.7f)
+        assertTrue(
+            "A 0.6x optical source with the 90-degree safety crop should remain close to the main 1x field of view",
+            effectiveMainCameraEquivalent < 1.2f
         )
     }
 
     @Test
-    fun horizonLockShaderDoesNotMirrorOrDuplicateUncapturedCorners() {
-        assertTrue(CinematicShaders.FRAGMENT_OES.contains("isInsideSourceFrame(vTexCoord)"))
-        assertTrue(CinematicShaders.FRAGMENT_OES.contains("fragColor = vec4(0.0, 0.0, 0.0, 1.0)"))
-        assertTrue(CinematicShaders.FRAGMENT_2D_AI.contains("isInsideSourceFrame(vTexCoord)"))
+    fun horizonLockShaderUsesOneSourceWithoutMirrorOrCornerMasking() {
+        assertTrue(CinematicShaders.FRAGMENT_OES.contains("texture(uSourceTex, clamp(uv"))
+        assertTrue(CinematicShaders.FRAGMENT_2D_AI.contains("texture(uSourceTex, clamp(uv"))
         org.junit.Assert.assertFalse(CinematicShaders.FRAGMENT_OES.contains("mirrorExtendUv"))
+        org.junit.Assert.assertFalse(CinematicShaders.FRAGMENT_OES.contains("isInsideSourceFrame"))
     }
 
     @Test

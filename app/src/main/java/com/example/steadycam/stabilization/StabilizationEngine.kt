@@ -345,19 +345,15 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock keeps one coherent image at native 1.0x. Reflected edge
-        // extension fills only unavailable corners, without a second frame layer
-        // or digital crop of the foreground.
-        val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            HORIZON_LOCK_NATIVE_SCALE
-        } else {
-            computeCropScaleForTransform(
-                rotationRad = corrRollRad,
-                shiftX = tx,
-                shiftY = ty,
-                aspectRatio = aspectRatio
-            )
-        }
+        // Horizon Lock uses the widest available rear optical source. Crop that
+        // expanded field just enough to keep the rotated output inside the captured
+        // frame at every roll angle, instead of mirroring or masking the corners.
+        val scale = computeCropScaleForTransform(
+            rotationRad = corrRollRad,
+            shiftX = tx,
+            shiftY = ty,
+            aspectRatio = aspectRatio
+        )
         currentCropPercent = (((scale - 1f) / scale) * 100f).toInt().coerceIn(0, 65)
 
         val invScale = 1f / scale
@@ -379,9 +375,7 @@ class StabilizationEngine(
     }
 
     companion object {
-        // Horizon Lock preserves native 1.0x framing. Uncaptured corners are
-        // masked by the shader rather than filled with reflected/duplicated pixels.
-        const val HORIZON_LOCK_NATIVE_SCALE = 1f
+        // The Horizon Lock source crop is computed per frame from the expanded field of view.
 
         /**
          * Adaptive one-euro filter for absolute horizon roll. Low movement keeps a
