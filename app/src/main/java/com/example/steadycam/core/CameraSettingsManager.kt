@@ -22,6 +22,11 @@ enum class VideoResolutionOption(val width: Int, val height: Int, val label: Str
     HD_720P(1280, 720, "720p HD")
 }
 
+enum class PhotoResolutionOption(val targetMegapixels: Long) {
+    MP_12(12_000_000L),
+    MP_48(48_000_000L)
+}
+
 enum class WhiteBalancePreset(val label: String, val kelvin: Int, val awbMode: Int?) {
     AUTO("Auto", 5500, 1), // CONTROL_AWB_MODE_AUTO
     DAYLIGHT("Daylight", 5600, 5), // CONTROL_AWB_MODE_DAYLIGHT
@@ -35,6 +40,7 @@ enum class WhiteBalancePreset(val label: String, val kelvin: Int, val awbMode: I
 data class CameraSettingsState(
     val captureMode: CaptureMode = CaptureMode.VIDEO,
     val resolution: VideoResolutionOption = VideoResolutionOption.FHD_1080P,
+    val photoResolution: PhotoResolutionOption = PhotoResolutionOption.MP_12,
     val targetFps: Int = 30,
     val videoBitrateMbps: Int = 35,
     val recordAudio: Boolean = true,
@@ -75,6 +81,9 @@ class CameraSettingsManager(context: Context) {
             } ?: CaptureMode.VIDEO,
             resolution = VideoResolutionOption.entries.firstOrNull { it.name == resName }
                 ?: VideoResolutionOption.FHD_1080P,
+            photoResolution = PhotoResolutionOption.entries.firstOrNull {
+                it.name == prefs.getString("photo_resolution", PhotoResolutionOption.MP_12.name)
+            } ?: PhotoResolutionOption.MP_12,
             targetFps = prefs.getInt("target_fps", 30),
             videoBitrateMbps = prefs.getInt("video_bitrate_mbps", 35),
             recordAudio = prefs.getBoolean("record_audio", true),
@@ -105,6 +114,7 @@ class CameraSettingsManager(context: Context) {
         prefs.edit()
             .putString("capture_mode", s.captureMode.name)
             .putString("resolution", s.resolution.name)
+            .putString("photo_resolution", s.photoResolution.name)
             .putInt("target_fps", s.targetFps)
             .putInt("video_bitrate_mbps", s.videoBitrateMbps)
             .putBoolean("record_audio", s.recordAudio)
