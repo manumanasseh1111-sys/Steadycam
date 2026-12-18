@@ -1306,61 +1306,24 @@ class MainActivity : AppCompatActivity() {
         val requested = CameraZoomPresets.presetAt(index)
         val currentLens = cameraEngine.getActiveLens() ?: return
         val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
-        val currentZoom = manualControlsEngine.state.value.zoomRatio
-        val activeOpticalFactor = CameraZoomPresets.opticalFactor(currentLens)
-
-        // Some OEMs expose the working ultra-wide as a standalone camera ID,
-        // not as a physical member of a logical multi-camera. In that case
-        // physicalCameraId is null, so also detect the active 0.6x zoom state.
-        val shouldReturnToMainCamera = CameraZoomPresets.shouldReturnToMainCameraForPreset(
-            activePhysicalCameraId = currentLens.physicalCameraId,
-            activeOpticalFactor = activeOpticalFactor,
-            activeZoomRatio = currentZoom,
-            requestedRatio = requested
-        )
-        val logicalParentLens = if (shouldReturnToMainCamera) {
-            lenses.firstOrNull {
-                !it.isFront &&
-                    it.physicalCameraId == null &&
-                    it.cameraId == currentLens.logicalCameraId &&
-                    it.cameraId != currentLens.cameraId
-            }
-        } else {
-            null
-        }
-        // If the ultra-wide is independently exposed, its logicalCameraId is
-        // its own ID. Pick the separate 1x rear route instead of staying on a
-        // fixed-zoom ultra-wide and clamping every normal preset.
-        val alternateMainLens = if (shouldReturnToMainCamera && logicalParentLens == null) {
-            lenses.asSequence()
-                .filter {
-                    !it.isFront &&
-                        it.physicalCameraId == null &&
-                        it.cameraId != currentLens.cameraId
-                }
-                .filter {
-                    val factor = CameraZoomPresets.opticalFactor(it)
-                    factor in 0.85f..1.25f
-                }
-                .minByOrNull {
-                    kotlin.math.abs(CameraZoomPresets.opticalFactor(it) - 1f)
-                }
-        } else {
-            null
-        }
+        // For every normal rear zoom preset, use the main rear camera and let
+        // CameraX perform digital zoom. The 0.6x auxiliary route is selected
+        // only by applyUltraWidePreset().
         val targetLens = if (currentLens.isFront) {
             currentLens
         } else {
-            logicalParentLens
-                ?: alternateMainLens
-                ?: CameraZoomPresets.bestLensForPreset(lenses, requested)
+            CameraZoomPresets.bestLensForPreset(lenses, requested)
         }
+        val useMainRearZoomReference = !currentLens.isFront && requested >= 0.8f
         val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
 
         // Optical lens changes require a camera-session rebind, so only allow
         // those between clips. Digital zoom remains available during recording.
         if (isRecording && targetLens != null && targetLens.cameraId != currentLens.cameraId) {
-            val applied = cameraEngine.setZoomRatio(requested)
+            val applied = cameraEngine.setZoomRatio(
+                requested,
+                opticalZoomFactorOverride = if (useMainRearZoomReference) 1.0f else null
+            )
             if (abs(applied - requested) > 0.04f) {
                 Toast.makeText(
                     this,
@@ -1376,7 +1339,8 @@ class MainActivity : AppCompatActivity() {
                 targetLens.cameraId,
                 this,
                 settingsManager.state.value,
-                requested
+                requested,
+                opticalZoomFactorOverride = if (useMainRearZoomReference) 1.0f else null
             )
             buildLensButtons()
             updateActiveLensMeta()
