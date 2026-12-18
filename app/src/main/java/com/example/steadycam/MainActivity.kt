@@ -207,6 +207,7 @@ class MainActivity : AppCompatActivity() {
         stabilizationEngine.strength = initSettings.stabilizationStrength
         aiEngine.trackingEnabled = initSettings.aiTrackingEnabled
         aiEngine.histogramEnabled = initSettings.showHistogram
+        aiEngine.exposureAssistEnabled = initSettings.aiAutoExposureAssist
         graphicsEngine.setLut(lutManager.getLutById(initSettings.selectedLutId))
         colorGradeParams = colorGradeParams.copy(
             beforeAfterCompare = initSettings.beforeAfterCompare,
@@ -492,6 +493,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.switchAiAeAssist.setOnCheckedChangeListener { _, checked ->
+            aiEngine.exposureAssistEnabled = checked
             settingsManager.update { it.copy(aiAutoExposureAssist = checked) }
         }
 
@@ -679,15 +681,32 @@ class MainActivity : AppCompatActivity() {
                         if (s.showHistogram) {
                             binding.histogramView.updateBins(res.histogramBins)
                         }
-                        if (s.aiAutoExposureAssist && res.exposureAdvice.suggestedEvDelta != 0) {
+                        if (s.aiAutoExposureAssist) {
                             val now = System.currentTimeMillis()
-                            if (now - lastAutoEvMs > 2500L && manualControlsEngine.state.value.isAutoExposure) {
-                                lastAutoEvMs = now
-                                val curEv = manualControlsEngine.state.value.evIndex
-                                manualControlsEngine.update {
-                                    it.copy(evIndex = curEv + res.exposureAdvice.suggestedEvDelta)
+                            val exposureState = manualControlsEngine.state.value
+                            if (
+                                now - lastAutoEvMs > 700L &&
+                                exposureState.isAutoExposure &&
+                                !exposureState.aeLocked
+                            ) {
+                                val suggestedDelta = res.exposureAdvice.suggestedEvDelta
+                                // Follow the live histogram in short, bounded steps. When
+                                // the scene returns to balance, gently restore the bias to 0.
+                                val correction = when {
+                                    suggestedDelta != 0 -> suggestedDelta
+                                    exposureState.evIndex < 0 -> 1
+                                    exposureState.evIndex > 0 -> -1
+                                    else -> 0
                                 }
-                                cameraEngine.applyManualControlsNow(s)
+                                if (correction != 0) {
+                                    lastAutoEvMs = now
+                                    manualControlsEngine.update {
+                                        it.copy(evIndex = it.evIndex + correction)
+                                    }
+                                    cameraEngine.applyManualControlsNow(
+                                        settingsManager.state.value
+                                    )
+                                }
                             }
                         }
                     }
@@ -788,6 +807,8 @@ class MainActivity : AppCompatActivity() {
         binding.switchAiTracking.isChecked = s.aiTrackingEnabled
         binding.switchAiEnhance.isChecked = s.aiPhotoEnhanceEnabled
         binding.switchAiAeAssist.isChecked = s.aiAutoExposureAssist
+        aiEngine.exposureAssistEnabled = s.aiAutoExposureAssist
+        aiEngine.histogramEnabled = s.showHistogram
         binding.tvStabStrength.text = "Stabilization Strength: ${(s.stabilizationStrength * 100).roundToInt()}%"
         binding.seekStabStrength.progress = (s.stabilizationStrength * 100).roundToInt()
         performanceManager.setProfile(s.performanceProfile)
