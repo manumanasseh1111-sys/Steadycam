@@ -116,6 +116,22 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val videoSizes = (map?.getOutputSizes(SurfaceTexture::class.java)
                     ?: map?.getOutputSizes(MediaRecorder::class.java)
                     ?: emptyArray()).toList()
+
+                // Do not treat a global AE 60-fps range as proof that every
+                // SurfaceTexture resolution can sustain 60 fps. Check the
+                // actual PRIVATE/SurfaceTexture stream's minimum frame duration.
+                val has60FpsAeRange = fpsRanges.any { it.upper >= 60 }
+                val supported60FpsSizes = if (has60FpsAeRange && map != null) {
+                    videoSizes.filter { size ->
+                        val minFrameDurationNs = runCatching {
+                            map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
+                        }.getOrDefault(Long.MAX_VALUE)
+                        minFrameDurationNs == 0L ||
+                            minFrameDurationNs <= 1_000_000_000L / 60L
+                    }
+                } else {
+                    emptyList()
+                }
                 val photoSizes = (map?.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()).toList()
 
                 val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
@@ -123,7 +139,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     ?: floatArrayOf(rearFocalPrimary)
 
                 val supports4k = videoSizes.any { it.width >= 3840 && it.height >= 2160 }
-                val supports60Fps = fpsRanges.any { it.upper >= 60 }
+                val supports60Fps = supported60FpsSizes.isNotEmpty()
                 val min4kFrameDurationNs = runCatching {
                     val s4k = videoSizes.firstOrNull { it.width == 3840 && it.height == 2160 }
                     if (s4k != null) map?.getOutputMinFrameDuration(SurfaceTexture::class.java, s4k) ?: 0L
@@ -166,6 +182,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     aeCompensationStep = aeStep,
                     supportedAwbModes = awbModes,
                     supportedFpsRanges = fpsRanges,
+                    supported60FpsSizes = supported60FpsSizes,
                     supportedVideoSizes = videoSizes,
                     supportedPhotoSizes = photoSizes,
                     maxZoomRatio = maxZoom,
