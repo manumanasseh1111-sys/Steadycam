@@ -225,7 +225,8 @@ class CameraEngine(
             builder = previewBuilder,
             lens = lens,
             targetFps = settings.targetFps,
-            stabilizationMode = settings.stabilizationMode
+            stabilizationMode = settings.stabilizationMode,
+            captureMode = settings.captureMode
         )
 
         // FIX: attach the surface provider and keep a reference to the Preview.
@@ -495,7 +496,15 @@ class CameraEngine(
             settings.resolution.height
         )
 
-        val supported = lens?.supportedVideoSizes.orEmpty()
+        val allSupported = lens?.supportedVideoSizes.orEmpty()
+        val sixtyFpsOnly = settings.captureMode == CaptureMode.VIDEO &&
+            settings.targetFps >= 60 && lens?.supported60FpsSizes?.isNotEmpty() == true
+        val supported = if (sixtyFpsOnly) {
+            val allowed60 = lens?.supported60FpsSizes.orEmpty().toSet()
+            allSupported.filter { it in allowed60 }
+        } else {
+            allSupported
+        }
 
         if (supported.isEmpty()) return target
 
