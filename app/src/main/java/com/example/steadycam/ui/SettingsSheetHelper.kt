@@ -227,7 +227,7 @@ object SettingsSheetHelper {
             fullSensorRawJpegAvailable
         )
 
-        AlertDialog.Builder(context)
+        val dialog = AlertDialog.Builder(context)
             .setView(view)
             .setPositiveButton("Apply") { _, _ ->
                 val newPerf = when (rgPerf.checkedRadioButtonId) {
