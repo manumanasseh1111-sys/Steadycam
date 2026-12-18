@@ -177,10 +177,15 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                     ?: floatArrayOf(rearFocalPrimary)
 
-                val supports4k = videoSizes.any { it.width >= 3840 && it.height >= 2160 }
+                // Camera stream dimensions may be landscape- or portrait-oriented.
+                val supports4k = videoSizes.any {
+                    maxOf(it.width, it.height) >= 3840 &&
+                        minOf(it.width, it.height) >= 2160
+                }
                 val supports60Fps = supported60FpsSizes.isNotEmpty()
                 val supports4k60 = supported60FpsSizes.any {
-                    it.width >= 3840 && it.height >= 2160
+                    maxOf(it.width, it.height) >= 3840 &&
+                        minOf(it.width, it.height) >= 2160
                 }
 
                 val label = if (isFront) {
