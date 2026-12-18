@@ -9,6 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
@@ -19,6 +20,7 @@ import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.RecordedVideoMetrics
 import com.example.steadycam.gallery.MediaGalleryManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +95,13 @@ class VideoRecordingEngine(
 
     private var audioThread: Thread? = null
 
+    @Volatile
+    var lastOutputVerification: RecordedVideoMetrics? = null
+        private set
+
+    @Volatile
+    private var activeRequestedFps: Int = 30
+
     private data class PendingMuxSample(
         val isVideo: Boolean,
         val data: ByteArray,
@@ -111,6 +120,8 @@ class VideoRecordingEngine(
         onError: (Throwable) -> Unit
     ) {
         if (isRecordingFlag.get()) return
+        lastOutputVerification = null
+        activeRequestedFps = fps
         try {
             val safeW = (width / 2) * 2
             val safeH = (height / 2) * 2
@@ -534,6 +545,14 @@ class VideoRecordingEngine(
 
                 val temp = tempOutputFile
                 if (temp != null && temp.exists() && temp.length() > 1024L) {
+                    lastOutputVerification = inspectVideoOutput(temp, activeRequestedFps)
+                    lastOutputVerification?.let { report ->
+                        Log.i(
+                            TAG,
+                            "Saved video verified: ${report.width}x${report.height}, " +
+                                "frames=${report.frameCount}, averageFps=${report.averageFrameRate}"
+                        )
+                    } ?: Log.w(TAG, "Saved video metadata could not be verified")
                     savedUri = galleryManager.saveVideoFile(
                         sourceFile = temp,
                         displayName = "SC_VID_${System.currentTimeMillis()}.mp4"
@@ -650,6 +669,60 @@ class VideoRecordingEngine(
             if (trackIdx >= 0) {
                 muxer?.writeSampleData(trackIdx, buf, info)
             }
+        }
+    }
+
+    /**
+     * Reads the finalized MP4 sample table. The encoder's requested frame-rate
+     * setting is not used as proof; the saved video timestamps determine the result.
+     */
+    private fun inspectVideoOutput(
+        file: File,
+        requestedFps: Int
+    ): RecordedVideoMetrics? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val videoTrack = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index)
+                    .getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("video/") == true
+            } ?: return null
+
+            val format = extractor.getTrackFormat(videoTrack)
+            val width = format.getInteger(MediaFormat.KEY_WIDTH)
+            val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+            extractor.selectTrack(videoTrack)
+
+            var frameCount = 0L
+            var firstPtsUs = -1L
+            var lastPtsUs = -1L
+            while (true) {
+                val ptsUs = extractor.sampleTime
+                if (ptsUs < 0L) break
+                if (firstPtsUs < 0L) firstPtsUs = ptsUs
+                lastPtsUs = ptsUs
+                frameCount += 1L
+                if (!extractor.advance()) break
+            }
+
+            if (frameCount < 2L || firstPtsUs < 0L || lastPtsUs <= firstPtsUs) {
+                null
+            } else {
+                RecordedVideoMetrics(
+                    width = width,
+                    height = height,
+                    frameCount = frameCount,
+                    firstPresentationTimeUs = firstPtsUs,
+                    lastPresentationTimeUs = lastPtsUs,
+                    requestedFps = requestedFps
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to verify finalized MP4 metadata", t)
+            null
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 
