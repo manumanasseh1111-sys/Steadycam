@@ -44,11 +44,11 @@ object CinematicShaders {
             vec2 unwarpedUv = (warped.xy / max(0.0001, warped.z)) / uAspectScale + 0.5;
 
             // Background fill normally follows the unwarped frame. Horizon
-            // Lock supplies a larger scale here so the blurred fill uses the
-            // SAME rotation as the sharp foreground and covers corners exposed
-            // at extreme phone angles. The foreground itself stays at 1.0x.
+            // Lock supplies a smaller UV scale here so the blurred fill uses
+            // the SAME rotation as the sharp foreground while covering corners
+            // exposed at extreme phone angles. The foreground stays at 1.0x.
             vec2 backgroundOutputUv = outputUv;
-            if (uHorizonLockBackgroundScale > 1.0001) {
+            if (uHorizonLockBackgroundScale < 0.9999) {
                 vec3 backgroundWarped = uStabMatrix * vec3(
                     centered * uHorizonLockBackgroundScale,
                     1.0
