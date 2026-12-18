@@ -38,6 +38,7 @@ import com.example.steadycam.camera.CameraLensInfo
 import com.example.steadycam.camera.ManualControlsEngine
 import com.example.steadycam.camera.PhotoCaptureEngine
 import com.example.steadycam.core.CameraSettingsManager
+import com.example.steadycam.core.CaptureOutputValidation
 import com.example.steadycam.core.CameraSettingsState
 import com.example.steadycam.core.CaptureMode
 import com.example.steadycam.core.PerformanceManager
@@ -1082,10 +1083,12 @@ class MainActivity : AppCompatActivity() {
                             res.capturedHeight,
                             megapixels
                         )
-                        val actualPixelCount =
-                            res.capturedWidth.toLong() * res.capturedHeight.toLong()
+                        val isFull48Mp = CaptureOutputValidation.is48Mp(
+                            res.capturedWidth,
+                            res.capturedHeight
+                        )
                         val msg = when {
-                            is48MpCapture && actualPixelCount < 44_000_000L ->
+                            is48MpCapture && !isFull48Mp ->
                                 "48 MP was requested, but the camera returned " + captureSize +
                                     ". The original was saved; this session did not deliver a full 48 MP frame."
                             res.rawDngUri != null ->
@@ -1098,7 +1101,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(
                             this,
                             msg,
-                            if (is48MpCapture && actualPixelCount < 44_000_000L) {
+                            if (is48MpCapture && !isFull48Mp) {
                                 Toast.LENGTH_LONG
                             } else {
                                 Toast.LENGTH_SHORT
@@ -1200,7 +1203,28 @@ class MainActivity : AppCompatActivity() {
             onSaved = { res ->
                 runOnUiThread {
                     res.onSuccess {
-                        Toast.makeText(this, "Video saved to Movies/SteadyCamPro", Toast.LENGTH_SHORT).show()
+                        val report = videoRecordingEngine.lastOutputVerification
+                        val message = report?.let { verified ->
+                            val fpsText = verified.averageFrameRate?.let {
+                                String.format(java.util.Locale.US, "%.1f", it)
+                            } ?: "--"
+                            val resolutionText = if (verified.isUhd4k) {
+                                "4K UHD"
+                            } else {
+                                "${verified.width}x${verified.height}"
+                            }
+                            when {
+                                verified.verified4k60 ->
+                                    "Verified 4K 60 FPS • $fpsText FPS average"
+                                verified.requestedFps >= 60 && verified.isUhd4k ->
+                                    "Saved 4K UHD • $fpsText FPS average; 60 FPS was not sustained"
+                                verified.requestedFps >= 60 ->
+                                    "Saved $resolutionText • $fpsText FPS average; 60 FPS was not sustained"
+                                else ->
+                                    "Video saved • $resolutionText • $fpsText FPS average"
+                            }
+                        } ?: "Video saved; output metadata could not be verified."
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                         refreshGalleryThumbnail()
                     }.onFailure { err ->
                         Toast.makeText(this, "Save failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
