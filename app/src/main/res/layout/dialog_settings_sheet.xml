@@ -18,6 +18,32 @@
             android:textSize="14sp"
             android:textStyle="bold" />
 
+        <RadioGroup
+            android:id="@+id/rgSettingsMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbSettingsPhoto"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="PHOTO SETTINGS"
+                android:textColor="@color/sc_text_primary"
+                android:textStyle="bold" />
+
+            <RadioButton
+                android:id="@+id/rbSettingsVideo"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="VIDEO SETTINGS"
+                android:textColor="@color/sc_text_primary"
+                android:textStyle="bold" />
+        </RadioGroup>
+
         <LinearLayout
             android:id="@+id/groupPhotoSettings"
             android:layout_width="match_parent"
