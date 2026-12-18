@@ -68,6 +68,27 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun horizonLockBlurFillCoversDiagonalCornersWithoutScalingForeground() {
+        for (aspect in listOf(9f / 16f, 16f / 9f, 1f)) {
+            val scaleX = if (aspect >= 1f) aspect else 1f
+            val scaleY = if (aspect >= 1f) 1f else 1f / aspect
+            val requiredX = kotlin.math.sqrt(1f + (scaleY / scaleX) * (scaleY / scaleX))
+            val requiredY = kotlin.math.sqrt(1f + (scaleX / scaleY) * (scaleX / scaleY))
+            val backgroundScale =
+                StabilizationEngine.computeHorizonLockBackgroundScale(aspect)
+
+            assertTrue(
+                "Blurred background must cover diagonal corners for aspect $aspect",
+                backgroundScale >= maxOf(requiredX, requiredY)
+            )
+            assertTrue(
+                "Background fill must not alter the native-scale foreground",
+                StabilizationEngine.HORIZON_LOCK_NATIVE_SCALE == 1f
+            )
+        }
+    }
+
+    @Test
     fun fusedWorldUpVectorProducesCounterRotationAngle() {
         val thirtyDegrees = Math.toRadians(30.0).toFloat()
         val upX = kotlin.math.sin(thirtyDegrees)
