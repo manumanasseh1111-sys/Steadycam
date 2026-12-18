@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - fix/steadycam-capability-honesty
 
 permissions:
   contents: read
