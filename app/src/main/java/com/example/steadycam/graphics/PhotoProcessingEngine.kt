@@ -77,19 +77,38 @@ class PhotoProcessingEngine {
                 empty.recycle()
             }
 
+            // Keep the 3D LUT sampler on its own texture unit even when no
+            // LUT is selected. GLES requires active samplers of different types
+            // (sampler2D source/mask and sampler3D LUT) to use distinct units.
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
             if (lut != null) {
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
                 GLES30.glTexImage3D(
                     GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8,
                     lut.size, lut.size, lut.size, 0,
                     GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, lut.toDirectByteBuffer()
                 )
+            } else {
+                val neutralLut = ByteBuffer.allocateDirect(4)
+                    .order(ByteOrder.nativeOrder())
+                    .put(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))
+                    .apply { position(0) }
+                GLES30.glTexImage3D(
+                    GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8,
+                    1, 1, 1, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, neutralLut
+                )
             }
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLutTex"), 1)
+            GLES30.glUniform1i(
+                GLES30.glGetUniformLocation(program, "uHasLut"),
+                if (lut != null) 1 else 0
+            )
 
             GLES30.glViewport(0, 0, w, h)
             GLES30.glUseProgram(program)
@@ -141,15 +160,13 @@ class PhotoProcessingEngine {
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uAiEnhance"), aiEnhanceAmount)
 
             if (lut != null) {
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLutTex"), 1)
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 1)
                 GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutSize"), lut.size.toFloat())
                 GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uLutDomainMin"), 1, lut.domainMin, 0)
                 GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uLutDomainMax"), 1, lut.domainMax, 0)
             } else {
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 0)
+                GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutSize"), 1f)
+                GLES30.glUniform3f(GLES30.glGetUniformLocation(program, "uLutDomainMin"), 0f, 0f, 0f)
+                GLES30.glUniform3f(GLES30.glGetUniformLocation(program, "uLutDomainMax"), 1f, 1f, 1f)
             }
 
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), params.lutIntensity)
