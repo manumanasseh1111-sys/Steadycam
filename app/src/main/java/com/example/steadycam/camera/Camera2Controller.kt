@@ -6,6 +6,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.util.Range
+import android.os.Build
 
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -170,9 +171,19 @@ class Camera2Controller(
     @OptIn(ExperimentalCamera2Interop::class)
     fun configureImageCaptureQuality(
         builder: androidx.camera.core.ImageCapture.Builder,
-        lens: CameraLensInfo?
+        lens: CameraLensInfo?,
+        maximumResolutionMode: Boolean = false
     ) {
         val extender = Camera2Interop.Extender(builder)
+
+        // Android 12+ exposes a separate maximum-resolution sensor pixel mode
+        // on some devices. CameraX's RAW+JPEG path is required to select it.
+        if (maximumResolutionMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            extender.setCaptureRequestOption(
+                CaptureRequest.SENSOR_PIXEL_MODE,
+                CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+            )
+        }
         val edgeModes = lens?.supportedEdgeModes.orEmpty()
         val noiseModes = lens?.supportedNoiseReductionModes.orEmpty()
 
