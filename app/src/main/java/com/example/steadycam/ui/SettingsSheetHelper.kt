@@ -151,7 +151,7 @@ object SettingsSheetHelper {
                 if (wants60 && newRes != requestedRes) {
                     Toast.makeText(
                         context,
-                        "This camera supports 60 FPS at a lower resolution. Resolution adjusted automatically.",
+                        "Resolution adjusted to a stream size supported at 60 FPS.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
