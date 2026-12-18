@@ -18,6 +18,60 @@
             android:textSize="14sp"
             android:textStyle="bold" />
 
+        <LinearLayout
+            android:id="@+id/groupPhotoSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="Photo Resolution"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <RadioGroup
+                android:id="@+id/rgPhotoResolution"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/rb12mp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="12 MP"
+                    android:textColor="@color/sc_text_primary" />
+
+                <RadioButton
+                    android:id="@+id/rb48mp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="48 MP"
+                    android:textColor="@color/sc_text_primary" />
+            </RadioGroup>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Full-resolution capture is enabled only when the camera exposes a matching JPEG size."
+                android:textColor="@color/sc_text_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/groupVideoSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -130,6 +184,7 @@
             android:layout_marginTop="4dp"
             android:text="Record AAC Audio (48 kHz)"
             android:textColor="@color/sc_text_primary" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
