@@ -192,7 +192,7 @@ class StabilizationEngine(
                     currentRoll = filteredHorizonLockRoll,
                     targetRoll = worldRollRad,
                     dtSeconds = dtTotalSec,
-                    timeConstantSeconds = 0.07f
+                    timeConstantSeconds = 0.11f
                 )
             }
             filteredHorizonLockRoll
@@ -210,7 +210,7 @@ class StabilizationEngine(
                     currentRoll = filteredHorizonLevelRoll,
                     targetRoll = horizonLevelTarget,
                     dtSeconds = dtTotalSec,
-                    timeConstantSeconds = 0.15f
+                    timeConstantSeconds = 0.18f
                 )
             }
             filteredHorizonLevelRoll
@@ -234,7 +234,7 @@ class StabilizationEngine(
             .coerceIn(0.7f, 1.3f)
         // Use a time-constant filter instead of a fixed per-frame alpha. This
         // keeps the stabilizer's response consistent at 24/30/60 FPS.
-        val smoothingTimeConstant = (0.22f / profileGain).coerceIn(0.15f, 0.30f)
+        val smoothingTimeConstant = (0.18f / profileGain).coerceIn(0.12f, 0.26f)
         val followAlpha = if (dtTotalSec > 0f) {
             (1.0 - exp(-dtTotalSec.toDouble() / smoothingTimeConstant)).toFloat()
                 .coerceIn(0f, 0.45f)
@@ -247,7 +247,9 @@ class StabilizationEngine(
         smoothedRoll += (integratedRoll - smoothedRoll) * followAlpha
 
         // Stabilization correction = virtual - raw, clamped so we never over-crop
-        val maxShiftUv = 0.065f * strength.coerceIn(0.1f, 1f)
+        // More correction headroom is needed for walking/handheld movement;
+        // computeCropScaleForTransform() calculates the edge-safe crop from it.
+        val maxShiftUv = 0.11f * strength.coerceIn(0.1f, 1f)
         val fovApproxRad = 1.05f // ~60 deg vertical/horizontal FOV mapping
         // Both horizon modes are roll-only corrections. Applying the separate
         // yaw/pitch EIS translation creates frame movement unrelated to horizon
