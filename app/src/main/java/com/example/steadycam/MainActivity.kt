@@ -268,7 +268,36 @@ class MainActivity : AppCompatActivity() {
         binding.tabLut.setOnClickListener { togglePanel(ActivePanel.LUT) }
         binding.tabStabAi.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
 
-        binding.btnShutter.setOnClickListener { onPrimaryCapturePressed() }
+        binding.btnShutter.setOnClickListener {
+            if (binding.quickWheel.visibility == View.VISIBLE) {
+                hideQuickWheel()
+            } else {
+                onPrimaryCapturePressed()
+            }
+        }
+        binding.btnShutter.setOnLongClickListener {
+            val recording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+            if (!recording && !nativeCamera2StartPending && !nativeCamera2PhotoPending) {
+                if (binding.quickWheel.visibility == View.VISIBLE) hideQuickWheel() else showQuickWheel()
+                true
+            } else {
+                false
+            }
+        }
+        binding.btnShutter.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+                }
+            }
+            false
+        }
+        binding.quickWheel.setOnClickListener { hideQuickWheel() }
+        binding.wheelCenter.setOnClickListener { hideQuickWheel() }
         binding.btnPauseResume.setOnClickListener {
             when (videoRecordingEngine.state.value.status) {
                 RecordingStatus.RECORDING -> {
@@ -350,13 +379,26 @@ class MainActivity : AppCompatActivity() {
         binding.btnZoom15x.setOnClickListener { applyZoomPreset(2) }
         binding.btnZoom1x.setOnClickListener { applyZoomPreset(1) }
 
-        binding.btnWheelPhoto.setOnClickListener { binding.btnModePhoto.performClick() }
-        binding.btnWheelGallery.setOnClickListener { binding.btnGallery.performClick() }
-        binding.btnWheelVideo.setOnClickListener { binding.btnModeVideo.performClick() }
+        binding.btnWheelPhoto.setOnClickListener {
+            hideQuickWheel()
+            binding.btnModePhoto.performClick()
+        }
+        binding.btnWheelGallery.setOnClickListener {
+            hideQuickWheel()
+            binding.btnGallery.performClick()
+        }
+        binding.btnWheelVideo.setOnClickListener {
+            hideQuickWheel()
+            binding.btnModeVideo.performClick()
+        }
         binding.btnWheelGrid.setOnClickListener {
+            hideQuickWheel()
             binding.switchGrid.isChecked = !binding.switchGrid.isChecked
         }
-        binding.btnWheelSettings.setOnClickListener { openSettingsDialog() }
+        binding.btnWheelSettings.setOnClickListener {
+            hideQuickWheel()
+            openSettingsDialog()
+        }
 
         binding.btnGallery.setOnClickListener {
             startActivity(Intent(this, GalleryActivity::class.java))
@@ -1126,6 +1168,62 @@ class MainActivity : AppCompatActivity() {
         cameraEngine.applyManualControlsNow(settingsManager.state.value)
     }
 
+    /**
+     * Opens the glass radial menu from the shutter with a spring-like upward pop.
+     * A short shutter tap remains a normal capture; only a long press opens this.
+     */
+    private fun showQuickWheel() {
+        val menu = binding.quickWheel
+        if (menu.visibility == View.VISIBLE) return
+
+        if (activePanel != ActivePanel.NONE) {
+            binding.panelManual.visibility = View.GONE
+            binding.panelLut.visibility = View.GONE
+            binding.panelStabAi.visibility = View.GONE
+            activePanel = ActivePanel.NONE
+        }
+
+        menu.visibility = View.VISIBLE
+        menu.bringToFront()
+        menu.pivotX = menu.width / 2f
+        menu.pivotY = menu.height.toFloat()
+        menu.alpha = 0f
+        menu.scaleX = 0.32f
+        menu.scaleY = 0.32f
+        menu.rotation = -10f
+        binding.btnShutter.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        menu.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .rotation(0f)
+            .setDuration(360L)
+            .setInterpolator(android.view.animation.OvershootInterpolator(0.85f))
+            .start()
+    }
+
+    /** Closes the radial menu with a quick shrink/fade back into the shutter. */
+    private fun hideQuickWheel() {
+        val menu = binding.quickWheel
+        if (menu.visibility != View.VISIBLE) return
+        menu.animate().cancel()
+        menu.animate()
+            .alpha(0f)
+            .scaleX(0.72f)
+            .scaleY(0.72f)
+            .rotation(8f)
+            .setDuration(170L)
+            .setInterpolator(android.view.animation.AccelerateInterpolator())
+            .withEndAction {
+                menu.visibility = View.GONE
+                menu.alpha = 1f
+                menu.scaleX = 1f
+                menu.scaleY = 1f
+                menu.rotation = 0f
+            }
+            .start()
+    }
+
     private fun togglePanel(panel: ActivePanel) {
         activePanel = if (activePanel == panel) ActivePanel.NONE else panel
         val manualSelected = activePanel == ActivePanel.MANUAL
@@ -1135,7 +1233,7 @@ class MainActivity : AppCompatActivity() {
         binding.panelManual.visibility = if (manualSelected) View.VISIBLE else View.GONE
         binding.panelLut.visibility = if (lutSelected) View.VISIBLE else View.GONE
         binding.panelStabAi.visibility = if (stabSelected) View.VISIBLE else View.GONE
-        binding.quickWheel.visibility = if (activePanel == ActivePanel.NONE) View.VISIBLE else View.GONE
+        if (activePanel != ActivePanel.NONE) hideQuickWheel()
 
         binding.tabPro.isSelected = manualSelected
         binding.tabLut.isSelected = lutSelected
