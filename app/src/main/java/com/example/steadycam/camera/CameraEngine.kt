@@ -242,6 +242,8 @@ class CameraEngine(
             val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
+                .setJpegQuality(100)
+            camera2Controller.configureImageCaptureQuality(captureBuilder, lens)
 
             resolvePhotoCaptureSize(lens, settings)?.let { photoSize ->
                 val photoSelector = ResolutionSelector.Builder()
