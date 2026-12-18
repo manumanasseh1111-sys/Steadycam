@@ -75,6 +75,10 @@ class CameraEngine(
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
 
+    // Normal rear zoom presets are relative to the selected main sensor, even
+    // if an OEM reports a misleading intrinsic ratio for a standalone camera ID.
+    private var zoomOpticalFactorOverride: Float? = null
+
     @Volatile
     private var negotiatedFrameRateRange: Range<Int>? = null
 
@@ -392,10 +396,22 @@ class CameraEngine(
         lifecycleOwner: LifecycleOwner,
         settings: CameraSettingsState,
         targetCameraId: String? = _activeCameraId.value,
-        initialLogicalZoomRatio: Float? = null
+        initialLogicalZoomRatio: Float? = null,
+        opticalZoomFactorOverride: Float? = null
     ) {
         lastLifecycleOwner = lifecycleOwner
         lastSettings = settings
+
+        val previousZoomOpticalFactorOverride = zoomOpticalFactorOverride
+        if (opticalZoomFactorOverride != null) {
+            zoomOpticalFactorOverride = opticalZoomFactorOverride
+        } else if (targetCameraId != _activeCameraId.value ||
+            (initialLogicalZoomRatio != null && initialLogicalZoomRatio <= 0.8f)
+        ) {
+            // Camera changes and explicit ultra-wide requests restore native
+            // lens metadata instead of carrying the main-camera override over.
+            zoomOpticalFactorOverride = null
+        }
 
         val report =
             _capabilityReport.value ?: initializeCapabilities()
@@ -466,6 +482,7 @@ class CameraEngine(
                 if (resolvedLens == null) {
                     _activeCameraId.value = previousActiveCameraId
                     manualControlsEngine.update { previousManualControls }
+                    zoomOpticalFactorOverride = previousZoomOpticalFactorOverride
                     val requestedFactor = initialLogicalZoomRatio
                         ?: CameraZoomPresets.opticalFactor(chosenLens)
                     val requestedIsUltraWide = requestedFactor <= 0.8f
@@ -522,6 +539,7 @@ class CameraEngine(
                 }
             }.onFailure { err ->
                 Log.e(TAG, "Failed to obtain or bind CameraProvider", err)
+                zoomOpticalFactorOverride = previousZoomOpticalFactorOverride
 
                 _events.tryEmit(
                     SteadyCamEvent.Error(
@@ -882,14 +900,22 @@ class CameraEngine(
         cameraId: String,
         lifecycleOwner: LifecycleOwner,
         settings: CameraSettingsState,
-        initialLogicalZoomRatio: Float? = null
+        initialLogicalZoomRatio: Float? = null,
+        opticalZoomFactorOverride: Float? = null
     ) {
         if (cameraId == _activeCameraId.value) {
+            opticalZoomFactorOverride?.let { zoomOpticalFactorOverride = it }
             initialLogicalZoomRatio?.let { setZoomRatio(it) }
             return
         }
 
-        bindCamera(lifecycleOwner, settings, cameraId, initialLogicalZoomRatio)
+        bindCamera(
+            lifecycleOwner,
+            settings,
+            cameraId,
+            initialLogicalZoomRatio,
+            opticalZoomFactorOverride
+        )
     }
 
     fun applyManualControlsNow(settings: CameraSettingsState) {
@@ -926,7 +952,11 @@ class CameraEngine(
      * [ratio] is the visible optical-equivalent zoom, not CameraX's per-lens
      * digital zoom. Returns the ratio that the current camera can really reach.
      */
-    fun setZoomRatio(ratio: Float): Float {
+    fun setZoomRatio(
+        ratio: Float,
+        opticalZoomFactorOverride: Float? = null
+    ): Float {
+        opticalZoomFactorOverride?.let { zoomOpticalFactorOverride = it }
         val cam = boundCamera ?: return manualControlsEngine.state.value.zoomRatio
         val zoom = mapLogicalZoomToCamera(cam, ratio)
         manualControlsEngine.update { it.copy(zoomRatio = zoom.second) }
@@ -935,7 +965,8 @@ class CameraEngine(
     }
 
     private fun mapLogicalZoomToCamera(camera: Camera, logicalRatio: Float): Pair<Float, Float> {
-        val opticalFactor = CameraZoomPresets.opticalFactor(getActiveLens()).coerceAtLeast(0.1f)
+        val opticalFactor = (zoomOpticalFactorOverride
+            ?: CameraZoomPresets.opticalFactor(getActiveLens())).coerceAtLeast(0.1f)
         val zoomState = camera.cameraInfo.zoomState.value
         val minimum = (zoomState?.minZoomRatio ?: 1f).coerceAtLeast(0.1f)
         val maximum = (zoomState?.maxZoomRatio
@@ -1135,6 +1166,7 @@ class CameraEngine(
         }
 
         boundCamera = null
+        zoomOpticalFactorOverride = null
         negotiatedFrameRateRange = null
         preview = null
         imageCapture = null
