@@ -5,7 +5,14 @@ import android.util.Rational
 import android.util.Size
 
 data class CameraLensInfo(
+    /** Unique selection key: standalone camera ID, or physical camera ID for a hidden module. */
     val cameraId: String,
+    /** CameraX logical camera that owns this lens. Equals cameraId for standalone cameras. */
+    val logicalCameraId: String = cameraId,
+    /** Non-null when this lens is selected as a physical member of a logical multi-camera. */
+    val physicalCameraId: String? = null,
+    /** Approximate 35mm-equivalent focal length, used to compare lenses with different sensor sizes. */
+    val equivalentFocalLength35mm: Float? = null,
     val label: String,
     val lensFacing: Int,
     val isFront: Boolean,
