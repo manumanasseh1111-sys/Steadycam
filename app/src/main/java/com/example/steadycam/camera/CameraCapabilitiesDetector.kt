@@ -113,9 +113,15 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val fpsRanges = (chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()).toList()
 
                 val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                val videoSizes = (map?.getOutputSizes(SurfaceTexture::class.java)
-                    ?: map?.getOutputSizes(MediaRecorder::class.java)
-                    ?: emptyArray()).toList()
+                val surfaceTextureSizes = runCatching {
+                    map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                val mediaRecorderSizes = runCatching {
+                    map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                // Prefer the exact PRIVATE/SurfaceTexture outputs used by the GL camera
+                // pipeline. Some vendor HALs expose them only through MediaRecorder.
+                val videoSizes = surfaceTextureSizes.ifEmpty { mediaRecorderSizes }.distinct()
 
                 // Do not treat a global AE 60-fps range as proof that every
                 // SurfaceTexture resolution can sustain 60 fps. Check the
@@ -132,7 +138,17 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 } else {
                     emptyList()
                 }
-                val photoSizes = (map?.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()).toList()
+                val regularPhotoSizes = runCatching {
+                    map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                // Camera2 exposes additional slow high-resolution JPEG streams separately
+                // on devices that support them. Include these for full-resolution stills.
+                val highResolutionPhotoSizes = runCatching {
+                    map?.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                val photoSizes = (regularPhotoSizes + highResolutionPhotoSizes)
+                    .distinct()
+                    .sortedBy { it.width.toLong() * it.height.toLong() }
 
                 val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
                 val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
