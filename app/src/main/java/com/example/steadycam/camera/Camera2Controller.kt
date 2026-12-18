@@ -33,6 +33,7 @@ class Camera2Controller(
     fun <T> configureUseCaseSession(
         builder: ExtendableBuilder<T>,
         lens: CameraLensInfo?,
+        targetFps: Int,
         stabilizationMode: StabilizationMode,
         captureMode: CaptureMode
     ) {
