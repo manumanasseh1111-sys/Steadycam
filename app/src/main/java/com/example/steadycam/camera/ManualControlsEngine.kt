@@ -112,6 +112,21 @@ object CameraZoomPresets {
         }
     }
 
+    fun isUltraWideRouteRequest(
+        requestedLogicalZoomRatio: Float?,
+        preferredOpticalFactor: Float,
+        preferredLensSupportsOis: Boolean
+    ): Boolean {
+        val requested = requestedLogicalZoomRatio?.takeIf {
+            it.isFinite() && it > 0f
+        }
+        return when {
+            requested != null -> requested < 0.8f
+            preferredLensSupportsOis -> false
+            else -> preferredOpticalFactor <= 0.8f
+        }
+    }
+
     fun bestLensForPreset(lenses: List<CameraLensInfo>, requestedRatio: Float): CameraLensInfo? {
         // 1x and above presets are digital crops from the main rear camera.
         // Do not let a mislabeled auxiliary camera become the "best" route
