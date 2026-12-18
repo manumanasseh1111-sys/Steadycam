@@ -161,10 +161,21 @@ class StabilizationEngine(
         // Stabilization correction = virtual - raw, clamped so we never over-crop
         val maxShiftUv = 0.065f * strength.coerceIn(0.1f, 1f)
         val fovApproxRad = 1.05f // ~60 deg vertical/horizontal FOV mapping
-        val tx = (((smoothedYaw - integratedYaw) / fovApproxRad) * (if (isFrontCamera) -1f else 1f))
-            .coerceIn(-maxShiftUv, maxShiftUv)
-        val ty = (((smoothedPitch - integratedPitch) / fovApproxRad))
-            .coerceIn(-maxShiftUv, maxShiftUv)
+        // Full 360-degree Horizon Lock is a roll-only lock. Applying the
+        // separate yaw/pitch EIS translation here needlessly enlarges the
+        // all-angle crop, so keep those translations for the other EIS modes.
+        val tx = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+            0f
+        } else {
+            (((smoothedYaw - integratedYaw) / fovApproxRad) * (if (isFrontCamera) -1f else 1f))
+                .coerceIn(-maxShiftUv, maxShiftUv)
+        }
+        val ty = if (activeMode == StabilizationMode.HORIZON_LOCK) {
+            0f
+        } else {
+            (smoothedPitch - integratedPitch) / fovApproxRad
+                .coerceIn(-maxShiftUv, maxShiftUv)
+        }
 
         // Exponential leak to keep raw and smoothed centered over long steady shots
         val recenter = 0.02f
@@ -189,7 +200,7 @@ class StabilizationEngine(
         // causes visible zoom breathing as the phone rotates.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
             computeCropScaleForFullHorizonLock(
-                maxShiftUv = maxShiftUv,
+                maxShiftUv = 0f,
                 aspectRatio = aspectRatio
             )
         } else {
