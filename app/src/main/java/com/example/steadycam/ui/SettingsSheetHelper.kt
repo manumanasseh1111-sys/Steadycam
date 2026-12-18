@@ -353,7 +353,13 @@ object SettingsSheetHelper {
         return buildString {
             appendLine("Device: ${report.deviceModel}")
             appendLine("SoC: ${report.hardwareSoC} | RAM: ${report.totalRamMb} MB | GLES ${report.glEsVersion}")
-            appendLine("Sensors: Gyro=${report.sensors.hasGyroscope}, Accel=${report.sensors.hasAccelerometer}")
+            val gyroDetected = report.sensors.hasGyroscope || report.sensors.hasUncalibratedGyro
+            val rotationVectorDetected =
+                report.sensors.hasGameRotationVector || report.sensors.hasRotationVector
+            appendLine(
+                "Sensors: Gyro=${gyroDetected} (uncalibrated=${report.sensors.hasUncalibratedGyro}), " +
+                    "Accel=${report.sensors.hasAccelerometer}, RotationVector=${rotationVectorDetected}"
+            )
             appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, 1080p60=${report.encoder.avcSupports1080p60}, 720p60=${report.encoder.avcSupports720p60}")
             appendLine("          HEVC 4K30=${report.encoder.hevcSupports4k30}, 4K60=${report.encoder.hevcSupports4k60}, 1080p60=${report.encoder.hevcSupports1080p60}, 720p60=${report.encoder.hevcSupports720p60}")
             appendLine("Negotiated CameraX preview stream=${actualPreviewResolution?.let { "${it.width}x${it.height}" } ?: "not bound"}")
