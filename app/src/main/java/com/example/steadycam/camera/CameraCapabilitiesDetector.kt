@@ -126,9 +126,9 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val mediaRecorderSizes = runCatching {
                     map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
-                // Prefer the exact PRIVATE/SurfaceTexture outputs used by the GL camera
-                // pipeline. Some vendor HALs expose them only through MediaRecorder.
-                val videoSizes = surfaceTextureSizes.ifEmpty { mediaRecorderSizes }.distinct()
+                // SteadyCam's camera input is a CameraX Preview Surface backed by
+                // SurfaceTexture. MediaRecorder-only sizes cannot be used by this GL path.
+                val videoSizes = surfaceTextureSizes.distinct()
 
                 // Do not treat a global AE 60-fps range as proof that every
                 // SurfaceTexture resolution can sustain 60 fps. Check the
