@@ -1129,6 +1129,9 @@ class MainActivity : AppCompatActivity() {
         // relying on the GL preview path to deliver 60 unique frames per second.
         val nativeVideoCapture = cameraEngine.getVideoCapture()
         if (nativeVideoCapture != null && cameraEngine.isDirectVideoCapture60Ready()) {
+            // Update rotation immediately before each clip, because the device may
+            // have rotated after the CameraX use case was bound.
+            nativeVideoCapture.setTargetRotation(windowManager.defaultDisplay.rotation)
             val resolutionLabel = when (s.resolution) {
                 com.example.steadycam.core.VideoResolutionOption.UHD_4K -> "4K UHD"
                 com.example.steadycam.core.VideoResolutionOption.FHD_1080P -> "1080p"
