@@ -113,7 +113,6 @@ class GraphicsEngine(
     private var uTexelSizeLoc = -1
     private var uCompareEnabledLoc = -1
     private var uCompareSplitLoc = -1
-    private var uHorizonLockBackgroundScaleLoc = -1
 
     private val texMatrix = FloatArray(16)
     private val stabMatrix = FloatArray(9)
@@ -142,6 +141,13 @@ class GraphicsEngine(
 
     @Volatile
     private var colorParams: ColorGradeParams = ColorGradeParams()
+
+    @Volatile
+    private var liveEnhancementEnabled: Boolean = true
+
+    fun setLiveEnhancementEnabled(enabled: Boolean) {
+        liveEnhancementEnabled = enabled
+    }
 
     @Volatile
     private var isFrontCamera = false
@@ -345,9 +351,6 @@ class GraphicsEngine(
 
         uCompareSplitLoc =
             GLES30.glGetUniformLocation(programId, "uCompareSplit")
-
-        uHorizonLockBackgroundScaleLoc =
-            GLES30.glGetUniformLocation(programId, "uHorizonLockBackgroundScale")
 
         val tex = IntArray(2)
 
@@ -932,15 +935,6 @@ class GraphicsEngine(
             GLES30.glUniform2f(uAspectScaleLoc, 1f, 1f / drawAspect)
         }
         GLES30.glUniform1i(uRotateOutput90Loc, if (rotateOutput90) 1 else 0)
-        val horizonLockActive =
-            stabilizationEngine.mode == com.example.steadycam.core.StabilizationMode.HORIZON_LOCK
-        val backgroundScale = if (horizonLockActive) {
-            StabilizationEngine.computeHorizonLockBackgroundScale(drawAspect)
-        } else {
-            1f
-        }
-        GLES30.glUniform1f(uHorizonLockBackgroundScaleLoc, backgroundScale)
-
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
         GLES30.glBindTexture(
@@ -999,12 +993,20 @@ class GraphicsEngine(
 
         val p = colorParams
 
-        val sharp =
-            if (performanceManager.shouldRunSharpeningShader()) {
-                p.sharpness
-            } else {
-                0f
-            }
+        val optionalShaderWorkAllowed = performanceManager.shouldRunSharpeningShader()
+        val runLiveEnhancement = liveEnhancementEnabled && optionalShaderWorkAllowed
+        val sharp = if (optionalShaderWorkAllowed) {
+            if (runLiveEnhancement) maxOf(p.sharpness, 0.22f) else p.sharpness
+        } else {
+            0f
+        }
+        // The same low-latency edge-aware GPU filter runs on preview and encoder
+        // surfaces. It backs off under severe thermal throttling.
+        val noiseReduction = if (runLiveEnhancement) {
+            maxOf(p.noiseReduction, 0.08f)
+        } else {
+            p.noiseReduction
+        }
 
         GLES30.glUniform1f(uLutIntensityLoc, p.lutIntensity)
         GLES30.glUniform1f(uContrastLoc, p.contrast)
@@ -1014,7 +1016,7 @@ class GraphicsEngine(
         GLES30.glUniform1f(uHighlightsLoc, p.highlights)
         GLES30.glUniform1f(uShadowsLoc, p.shadows)
         GLES30.glUniform1f(uSharpnessLoc, sharp)
-        GLES30.glUniform1f(uNoiseReductionLoc, p.noiseReduction)
+        GLES30.glUniform1f(uNoiseReductionLoc, noiseReduction)
 
         GLES30.glUniform2f(
             uTexelSizeLoc,
