@@ -33,6 +33,8 @@ class Camera2Controller(
     fun <T> configureUseCaseSession(
         builder: ExtendableBuilder<T>,
         lens: CameraLensInfo?,
+        // Used only for the edge-processing quality choice below. Actual
+        // camera session FPS is negotiated once by CameraEngine.SessionConfig.
         targetFps: Int,
         stabilizationMode: StabilizationMode,
         captureMode: CaptureMode
