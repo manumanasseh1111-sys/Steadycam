@@ -718,6 +718,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 launch {
+                    cameraEngine.activeCameraId.collect { cameraId ->
+                        if (cameraId != null) updateActiveLensMeta()
+                    }
+                }
+                launch {
                     settingsManager.state.collect { s ->
                         renderSettingsUi(s)
                     }
