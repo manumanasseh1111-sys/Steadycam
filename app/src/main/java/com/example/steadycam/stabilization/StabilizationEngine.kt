@@ -106,19 +106,28 @@ class StabilizationEngine(
             lastFrameTsNs = frameTimestampNs
             dtTotalSec = 0f
         } else {
-            val samples = gyroProcessor.drainGyroWindow(lastFrameTsNs, frameTimestampNs)
-            dtTotalSec = ((frameTimestampNs - lastFrameTsNs) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
-            lastFrameTsNs = frameTimestampNs
-
-            if (samples.isNotEmpty()) {
-                val perDt = dtTotalSec / samples.size
-                for (s in samples) {
-                    // Android portrait sensor frame: X=pitch, Y=yaw, Z=roll
-                    dPitch += s.x * perDt
-                    dYaw += s.y * perDt
-                    dRoll += s.z * perDt
-                }
+            val frameDeltaNs = frameTimestampNs - lastFrameTsNs
+            dtTotalSec = (frameDeltaNs / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+            if (frameDeltaNs <= 100_000_000L) {
+                val integratedMotion = gyroProcessor.integrateGyroWindow(
+                    fromNs = lastFrameTsNs,
+                    toNs = frameTimestampNs
+                )
+                // Android phone body axes: X=pitch, Y=yaw, Z=roll.
+                dPitch = integratedMotion.x
+                dYaw = integratedMotion.y
+                dRoll = integratedMotion.z
+            } else {
+                // A large camera-frame gap is not a real instantaneous movement.
+                // Discard its accumulated delta rather than injecting a visible jump.
+                integratedYaw = 0f
+                integratedPitch = 0f
+                integratedRoll = 0f
+                smoothedYaw = 0f
+                smoothedPitch = 0f
+                smoothedRoll = 0f
             }
+            lastFrameTsNs = frameTimestampNs
         }
 
         // Prefer a fused absolute orientation sample interpolated to this
@@ -162,7 +171,8 @@ class StabilizationEngine(
                 filteredHorizonLevelRoll = smoothHorizonLevelRoll(
                     currentRoll = filteredHorizonLevelRoll,
                     targetRoll = horizonLevelTarget,
-                    dtSeconds = dtTotalSec
+                    dtSeconds = dtTotalSec,
+                    timeConstantSeconds = 0.15f
                 )
             }
             filteredHorizonLevelRoll
@@ -182,10 +192,17 @@ class StabilizationEngine(
         integratedPitch += dPitch
         integratedRoll += dRoll
 
-        val gain = (strength.coerceIn(0.1f, 1f) * performanceManager.getProfile().stabilizationSmoothingGain)
-            .coerceIn(0.1f, 1.3f)
-        // Lower alpha = stronger smoothing / slower camera follow
-        val followAlpha = (0.18f / gain).coerceIn(0.04f, 0.45f)
+        val profileGain = performanceManager.getProfile().stabilizationSmoothingGain
+            .coerceIn(0.7f, 1.3f)
+        // Use a time-constant filter instead of a fixed per-frame alpha. This
+        // keeps the stabilizer's response consistent at 24/30/60 FPS.
+        val smoothingTimeConstant = (0.22f / profileGain).coerceIn(0.15f, 0.30f)
+        val followAlpha = if (dtTotalSec > 0f) {
+            (1.0 - exp(-dtTotalSec.toDouble() / smoothingTimeConstant)).toFloat()
+                .coerceIn(0f, 0.45f)
+        } else {
+            0f
+        }
 
         smoothedYaw += (integratedYaw - smoothedYaw) * followAlpha
         smoothedPitch += (integratedPitch - smoothedPitch) * followAlpha
@@ -223,11 +240,18 @@ class StabilizationEngine(
         integratedPitch *= (1f - recenter)
         smoothedPitch *= (1f - recenter)
 
-        val eisRoll = (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f)
+        val eisRoll = applyAngularDeadband(
+            (smoothedRoll - integratedRoll).coerceIn(-0.14f, 0.14f),
+            thresholdRad = 0.0035f
+        )
         val corrRollRad = when (activeMode) {
             StabilizationMode.GYRO_CINEMATIC -> eisRoll
             StabilizationMode.HORIZON_LEVEL -> horizonLevelRollRad
-            StabilizationMode.HORIZON_LOCK -> worldRollRad
+            StabilizationMode.HORIZON_LOCK -> smoothHorizonLevelRoll(
+                currentRoll = worldRollRad,
+                targetRoll = worldRollRad,
+                dtSeconds = 0f
+            )
             else -> 0f
         }
 
@@ -272,6 +296,13 @@ class StabilizationEngine(
          * Circular low-pass for horizon roll. The shortest angular path is used
          * so crossing the -180/180 degree boundary never triggers a full spin.
          */
+        fun applyAngularDeadband(value: Float, thresholdRad: Float): Float {
+            val threshold = thresholdRad.coerceAtLeast(0f)
+            val magnitude = abs(value)
+            if (magnitude <= threshold) return 0f
+            return kotlin.math.sign(value) * (magnitude - threshold)
+        }
+
         fun smoothHorizonLevelRoll(
             currentRoll: Float,
             targetRoll: Float,
