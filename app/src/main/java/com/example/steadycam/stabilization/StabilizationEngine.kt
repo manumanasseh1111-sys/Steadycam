@@ -90,7 +90,6 @@ class StabilizationEngine(
      */
     fun computeTransformMatrix(
         frameTimestampNs: Long,
-        isFrontCamera: Boolean,
         outMatrix3: FloatArray,
         cameraRollSign: Float = 1f,
         cameraTextureMatrix: FloatArray? = null
