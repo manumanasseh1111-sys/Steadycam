@@ -1084,6 +1084,7 @@ class MainActivity : AppCompatActivity() {
             activeLens = cameraEngine.getActiveLens(),
             report = cameraEngine.capabilityReport.value,
             actualPreviewResolution = cameraEngine.getBoundPreviewResolution(),
+            negotiatedFrameRateRange = cameraEngine.getNegotiatedFrameRateRange(),
             maximumResolutionJpegAvailable = cameraEngine.isMaximumResolutionJpegAvailable(),
             fullSensorRawJpegAvailable = cameraEngine.isFullSensorRawJpegAvailable(),
             onRebindRequested = {
