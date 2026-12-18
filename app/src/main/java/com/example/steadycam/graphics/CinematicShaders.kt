@@ -18,16 +18,26 @@ object CinematicShaders {
         uniform mat4 uTexMatrix;
         uniform mat3 uStabMatrix;
         uniform vec2 uAspectScale;
+        uniform int uRotateOutput90;
 
         out vec2 vTexCoord;
         out vec2 vScreenUv;
 
         void main() {
             gl_Position = aPosition;
-            vScreenUv = aTexCoord;
+
+            // In portrait capture mode the encoder surface stays landscape
+            // (e.g. 3840x2160) for broad hardware codec compatibility. Rotate
+            // its output UVs so the encoded pixels are upright after the MP4
+            // 90-degree orientation hint is applied by the player.
+            vec2 outputUv = aTexCoord;
+            if (uRotateOutput90 == 1) {
+                outputUv = vec2(1.0 - aTexCoord.y, aTexCoord.x);
+            }
+            vScreenUv = outputUv;
 
             // Center-based stabilization & crop compensation in aspect-corrected UV space
-            vec2 centered = (aTexCoord - 0.5) * uAspectScale;
+            vec2 centered = (outputUv - 0.5) * uAspectScale;
             vec3 warped = uStabMatrix * vec3(centered, 1.0);
             vec2 unwarpedUv = (warped.xy / max(0.0001, warped.z)) / uAspectScale + 0.5;
 
