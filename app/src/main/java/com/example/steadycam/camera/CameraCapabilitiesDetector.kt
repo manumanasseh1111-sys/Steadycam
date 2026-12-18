@@ -144,7 +144,9 @@ class CameraCapabilitiesDetector(private val context: Context) {
                             map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
                         }.getOrDefault(Long.MAX_VALUE)
                         minFrameDurationNs == 0L ||
-                            minFrameDurationNs <= 1_000_000_000L / 60L
+                            // Allow the one-nanosecond rounding difference at 60 Hz
+                            // plus a small HAL timing tolerance (16.7 ms ~= 59.88 fps).
+                            minFrameDurationNs <= 16_700_000L
                     }
                 } else {
                     emptyList()
