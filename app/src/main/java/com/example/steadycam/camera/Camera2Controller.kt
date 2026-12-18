@@ -146,6 +146,9 @@ class Camera2Controller(
                             liveFocusDiopters = result.get(
                                 CaptureResult.LENS_FOCUS_DISTANCE
                             ),
+                            liveFrameDurationNs = result.get(
+                                CaptureResult.SENSOR_FRAME_DURATION
+                            ),
                             afStateLabel = mapAfState(
                                 result.get(CaptureResult.CONTROL_AF_STATE)
                             ),
