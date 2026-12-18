@@ -259,8 +259,11 @@ class StabilizationEngine(
         ) {
             0f
         } else {
-            ((smoothedYaw - integratedYaw) / fovApproxRad)
-                .coerceIn(-maxShiftUv, maxShiftUv)
+            applyTranslationDeadband(
+                ((smoothedYaw - integratedYaw) / fovApproxRad)
+                    .coerceIn(-maxShiftUv, maxShiftUv),
+                thresholdUv = 0.0015f
+            )
         }
         val ty = if (
             activeMode == StabilizationMode.HORIZON_LOCK ||
@@ -268,8 +271,11 @@ class StabilizationEngine(
         ) {
             0f
         } else {
-            (smoothedPitch - integratedPitch) / fovApproxRad
-                .coerceIn(-maxShiftUv, maxShiftUv)
+            applyTranslationDeadband(
+                ((smoothedPitch - integratedPitch) / fovApproxRad)
+                    .coerceIn(-maxShiftUv, maxShiftUv),
+                thresholdUv = 0.0015f
+            )
         }
 
         // Exponential leak to keep raw and smoothed centered over long steady shots
@@ -368,6 +374,13 @@ class StabilizationEngine(
             out[0] = (d * deviceYaw - b * devicePitch) / determinant
             out[1] = (-c * deviceYaw + a * devicePitch) / determinant
             return out[0].isFinite() && out[1].isFinite()
+        }
+
+        fun applyTranslationDeadband(value: Float, thresholdUv: Float): Float {
+            val threshold = thresholdUv.coerceAtLeast(0f)
+            val magnitude = abs(value)
+            if (magnitude <= threshold) return 0f
+            return kotlin.math.sign(value) * (magnitude - threshold)
         }
 
         fun applyAngularDeadband(value: Float, thresholdRad: Float): Float {
