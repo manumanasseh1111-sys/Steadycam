@@ -939,9 +939,15 @@ class MainActivity : AppCompatActivity() {
         val s = settingsManager.state.value
         val lens = cameraEngine.getActiveLens()
         val size: Size = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
-        // Portrait viewfinder records in portrait dimensions or uses orientation hint cleanly:
-        val encW = minOf(size.width, size.height)
-        val encH = maxOf(size.width, size.height)
+        // Encode using the codec's conventional landscape dimensions (e.g.
+        // 3840x2160). For portrait capture, rotate the GL output into that buffer
+        // and mark the MP4 with a 90-degree orientation hint. This avoids asking
+        // the encoder for a less commonly supported 2160x3840 stream.
+        val portraitOutput =
+            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val encW = maxOf(size.width, size.height)
+        val encH = minOf(size.width, size.height)
+        val orientationHint = if (portraitOutput) 90 else 0
 
         videoRecordingEngine.startRecording(
             width = encW,
@@ -950,9 +956,15 @@ class MainActivity : AppCompatActivity() {
             bitrateMbps = s.videoBitrateMbps,
             useHevc = s.useHevc,
             wantAudio = s.recordAudio,
-            orientationHintDeg = 0,
+            orientationHintDeg = orientationHint,
             onSurfaceReady = { surface ->
-                graphicsEngine.attachVideoEncoderSurface(surface, encW, encH, videoRecordingEngine)
+                graphicsEngine.attachVideoEncoderSurface(
+                    surface = surface,
+                    width = encW,
+                    height = encH,
+                    recorder = videoRecordingEngine,
+                    rotateOutput90 = portraitOutput
+                )
             },
             onError = { err ->
                 runOnUiThread {
