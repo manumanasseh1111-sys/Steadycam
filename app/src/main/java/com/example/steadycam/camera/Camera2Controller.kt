@@ -209,10 +209,8 @@ class Camera2Controller(
                     CaptureRequest.CONTROL_AE_LOCK,
                     state.aeLocked
                 )
-                extender.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                    state.evIndex
-                )
+                // Exposure compensation itself remains a live CameraControl value;
+                // do not freeze an old EV index into this use case's builder.
             } else {
                 extender.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_MODE,
