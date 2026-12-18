@@ -139,6 +139,37 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun horizonLevelRollFilterSmoothsSuddenSensorChanges() {
+        val filtered = StabilizationEngine.smoothHorizonLevelRoll(
+            currentRoll = 0f,
+            targetRoll = Math.toRadians(30.0).toFloat(),
+            dtSeconds = 1f / 30f
+        )
+
+        assertTrue("Horizon Level should not snap directly to a noisy target", filtered > 0f)
+        assertTrue(
+            "Horizon Level should move only partway toward the target",
+            filtered < Math.toRadians(30.0).toFloat()
+        )
+    }
+
+    @Test
+    fun horizonLevelRollFilterUsesShortestPathAcrossAngleWrap() {
+        val current = Math.toRadians(179.0).toFloat()
+        val target = Math.toRadians(-179.0).toFloat()
+        val filtered = StabilizationEngine.smoothHorizonLevelRoll(
+            currentRoll = current,
+            targetRoll = target,
+            dtSeconds = 1f / 30f
+        )
+
+        assertTrue(
+            "Wrapped-angle smoothing should stay near 180 degrees, not rotate through zero",
+            kotlin.math.abs(filtered) > Math.toRadians(170.0).toFloat()
+        )
+    }
+
+    @Test
     fun angleNormalizationWrapsWithinMinusPiToPi() {
         val wrapped = HorizonLockEngine.normalizeAngleRad((3.0 * PI).toFloat())
         assertTrue(wrapped <= PI.toFloat() + 0.001f && wrapped >= -PI.toFloat() - 0.001f)
