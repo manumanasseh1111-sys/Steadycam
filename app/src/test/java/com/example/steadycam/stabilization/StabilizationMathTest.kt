@@ -312,4 +312,45 @@ class StabilizationMathTest {
         val wrapped = HorizonLockEngine.normalizeAngleRad((3.0 * PI).toFloat())
         assertTrue(wrapped <= PI.toFloat() + 0.001f && wrapped >= -PI.toFloat() - 0.001f)
     }
+    @Test
+    fun angleAwareHorizonCropKeepsTheWholeImageInsideForEveryRollAngle() {
+        val aspect = 9f / 16f
+        val aspectScaleX = 1f
+        val aspectScaleY = 1f / aspect
+
+        val levelScale = StabilizationEngine.computeCropScaleForTransform(
+            rotationRad = 0f,
+            shiftX = 0f,
+            shiftY = 0f,
+            aspectRatio = aspect
+        )
+        assertEquals("A level horizon should not add digital zoom", 1f, levelScale, 0.001f)
+
+        for (degrees in 0..360) {
+            val angle = Math.toRadians(degrees.toDouble()).toFloat()
+            val cosA = kotlin.math.abs(kotlin.math.cos(angle))
+            val sinA = kotlin.math.abs(kotlin.math.sin(angle))
+            val minimumHorizontalScale =
+                cosA + sinA * (aspectScaleY / aspectScaleX)
+            val minimumVerticalScale =
+                cosA + sinA * (aspectScaleX / aspectScaleY)
+
+            val actualScale = StabilizationEngine.computeCropScaleForTransform(
+                rotationRad = angle,
+                shiftX = 0f,
+                shiftY = 0f,
+                aspectRatio = aspect
+            )
+
+            assertTrue(
+                "Horizon crop is too small at $degrees degrees: $actualScale < $minimumHorizontalScale",
+                actualScale + 0.001f >= minimumHorizontalScale
+            )
+            assertTrue(
+                "Horizon crop is too small at $degrees degrees: $actualScale < $minimumVerticalScale",
+                actualScale + 0.001f >= minimumVerticalScale
+            )
+        }
+    }
+
 }
