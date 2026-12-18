@@ -165,6 +165,22 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     .distinct()
                     .sortedBy { it.width.toLong() * it.height.toLong() }
 
+                val maximumResolutionPhotoSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching {
+                        val maximumResolutionMap = chars.get(
+                            CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION
+                        )
+                        val normalMaximum = maximumResolutionMap
+                            ?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                        val slowMaximum = maximumResolutionMap
+                            ?.getHighResolutionOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                        (normalMaximum + slowMaximum).distinct()
+                            .sortedBy { it.width.toLong() * it.height.toLong() }
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+
                 val constrainedHighSpeedModes = runCatching {
                     map?.highSpeedVideoSizes.orEmpty().flatMap { size ->
                         map?.getHighSpeedVideoFpsRangesFor(size).orEmpty().map { fpsRange ->
@@ -227,6 +243,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     supported60FpsSizes = supported60FpsSizes,
                     supportedVideoSizes = videoSizes,
                     supportedPhotoSizes = photoSizes,
+                    maximumResolutionPhotoSizes = maximumResolutionPhotoSizes,
                     maxZoomRatio = maxZoom,
                     supports4k = supports4k,
                     supports60Fps = supports60Fps,
