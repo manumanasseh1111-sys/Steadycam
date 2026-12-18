@@ -325,7 +325,7 @@ object SettingsSheetHelper {
                 appendLine("  RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
                 appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
                 val has60AeRange = lens.supportedFpsRanges.any {
-                    it.lower <= 60 && it.upper >= 60
+                    it.lower == 60 && it.upper == 60
                 }
                 val fpsAvailabilityDetail = when {
                     !has60AeRange -> "Camera2 does not expose an AE range containing 60 FPS"
