@@ -265,11 +265,25 @@ class CameraCapabilitiesDetector(private val context: Context) {
             hevcMaxSize = if (hevcCap != null) Size(hevcMaxW, hevcMaxH) else null,
             avcMaxBitrateBps = avcCap?.bitrateRange?.upper ?: 0,
             hevcMaxBitrateBps = hevcCap?.bitrateRange?.upper ?: 0,
-            avcSupports4k30 = avcCap?.areSizeAndRateSupported(3840, 2160, 30.0) == true,
-            avcSupports4k60 = avcCap?.areSizeAndRateSupported(3840, 2160, 60.0) == true,
-            hevcSupports4k60 = hevcCap?.areSizeAndRateSupported(3840, 2160, 60.0) == true,
-            avcSupports1080p60 = avcCap?.areSizeAndRateSupported(1920, 1080, 60.0) == true
+            avcSupports4k30 = supportsSizeAndRate(avcCap, 3840, 2160, 30.0),
+            avcSupports4k60 = supportsSizeAndRate(avcCap, 3840, 2160, 60.0),
+            hevcSupports4k60 = supportsSizeAndRate(hevcCap, 3840, 2160, 60.0),
+            avcSupports1080p60 = supportsSizeAndRate(avcCap, 1920, 1080, 60.0),
+            hevcSupports1080p60 = supportsSizeAndRate(hevcCap, 1920, 1080, 60.0)
         )
+    }
+
+    private fun supportsSizeAndRate(
+        capabilities: MediaCodecInfo.VideoCapabilities?,
+        width: Int,
+        height: Int,
+        frameRate: Double
+    ): Boolean {
+        if (capabilities == null) return false
+        return runCatching {
+            capabilities.areSizeAndRateSupported(width, height, frameRate) ||
+                capabilities.areSizeAndRateSupported(height, width, frameRate)
+        }.getOrDefault(false)
     }
 
     private fun detectSensors(): SensorCapabilityReport {
