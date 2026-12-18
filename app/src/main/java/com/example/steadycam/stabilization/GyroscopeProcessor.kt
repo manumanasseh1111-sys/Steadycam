@@ -27,6 +27,13 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
     private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         ?: sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val rotationVectorSensor: Sensor? =
+        sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+
+    private val rotationMatrix = FloatArray(9)
+    private val orientationLock = Any()
+    private val orientationBuffer = ArrayDeque<MotionSample>(1024)
 
     private var sensorThread: HandlerThread? = null
     private var sensorHandler: Handler? = null
@@ -59,6 +66,11 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
         accelSensor?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, handler)
         }
+        // Prefer Android's fused game rotation vector for horizon direction.
+        // 5,000 us requests up to 200 Hz without HIGH_SAMPLING_RATE_SENSORS.
+        rotationVectorSensor?.let {
+            sensorManager.registerListener(this, it, 5_000, handler)
+        }
         isRunning = true
     }
 
@@ -70,10 +82,38 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
         sensorThread = null
         sensorHandler = null
         synchronized(gyroLock) { gyroBuffer.clear() }
+        synchronized(orientationLock) { orientationBuffer.clear() }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
+            Sensor.TYPE_GAME_ROTATION_VECTOR,
+            Sensor.TYPE_ROTATION_VECTOR -> {
+                runCatching {
+                    try {
+                        SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                    } catch (_: IllegalArgumentException) {
+                        SensorManager.getRotationMatrixFromVector(
+                            rotationMatrix,
+                            event.values.copyOf(4)
+                        )
+                    }
+                    // Third row of the device-to-world rotation matrix:
+                    // world-up expressed in the phone's device coordinate system.
+                    val sample = MotionSample(
+                        timestampNs = event.timestamp,
+                        x = rotationMatrix[6],
+                        y = rotationMatrix[7],
+                        z = rotationMatrix[8]
+                    )
+                    synchronized(orientationLock) {
+                        if (orientationBuffer.size >= MAX_ORIENTATION_SAMPLES) {
+                            orientationBuffer.removeFirst()
+                        }
+                        orientationBuffer.addLast(sample)
+                    }
+                }
+            }
             Sensor.TYPE_GYROSCOPE,
             Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> {
                 val sample = MotionSample(
@@ -103,6 +143,57 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    /**
+     * Gets the fused world-up vector at a camera-frame timestamp. Samples are
+     * interpolated instead of using the most recent sensor event, avoiding
+     * visible horizon lag when the camera and sensor run at different rates.
+     *
+     * The timestamp must use the same elapsed-realtime time base as SensorEvent.timestamp.
+     * Writes a normalized (x, y, z) vector into [out].
+     */
+    fun worldUpVectorAt(timestampNs: Long, out: FloatArray): Boolean {
+        if (out.size < 3) return false
+        val samples = synchronized(orientationLock) { orientationBuffer.toList() }
+        if (samples.isEmpty()) return false
+
+        val first = samples.first()
+        val last = samples.last()
+
+        val x: Float
+        val y: Float
+        val z: Float
+
+        if (timestampNs <= first.timestampNs) {
+            x = first.x; y = first.y; z = first.z
+        } else if (timestampNs >= last.timestampNs) {
+            x = last.x; y = last.y; z = last.z
+        } else {
+            var before = first
+            var after: MotionSample? = null
+            for (sample in samples) {
+                if (sample.timestampNs >= timestampNs) {
+                    after = sample
+                    break
+                }
+                before = sample
+            }
+            val next = after ?: last
+            val span = (next.timestampNs - before.timestampNs).coerceAtLeast(1L)
+            val fraction = ((timestampNs - before.timestampNs).toFloat() / span)
+                .coerceIn(0f, 1f)
+            x = before.x + (next.x - before.x) * fraction
+            y = before.y + (next.y - before.y) * fraction
+            z = before.z + (next.z - before.z) * fraction
+        }
+
+        val magnitude = kotlin.math.sqrt(x * x + y * y + z * z)
+        if (magnitude < 1e-6f) return false
+        out[0] = x / magnitude
+        out[1] = y / magnitude
+        out[2] = z / magnitude
+        return true
+    }
 
     /**
      * Extracts all gyroscope samples in (fromNs, toNs] for frame-synchronized integration,
@@ -141,5 +232,6 @@ class GyroscopeProcessor(context: Context) : SensorEventListener {
 
     companion object {
         private const val MAX_BUFFER_SAMPLES = 256
+        private const val MAX_ORIENTATION_SAMPLES = 1024
     }
 }
