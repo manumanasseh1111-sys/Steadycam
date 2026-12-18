@@ -31,6 +31,7 @@ object SettingsSheetHelper {
         settingsManager: CameraSettingsManager,
         activeLens: CameraLensInfo?,
         report: DeviceCapabilityReport?,
+        actualPreviewResolution: Size?,
         onRebindRequested: () -> Unit
     ) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_settings_sheet, null)
@@ -152,7 +153,7 @@ object SettingsSheetHelper {
         }
 
         val tvReport = view.findViewById<TextView>(R.id.tvHardwareReport)
-        tvReport.text = buildHardwareSummary(report, activeLens)
+        tvReport.text = buildHardwareSummary(report, activeLens, actualPreviewResolution)
 
         AlertDialog.Builder(context)
             .setView(view)
@@ -260,7 +261,8 @@ object SettingsSheetHelper {
 
     private fun buildHardwareSummary(
         report: DeviceCapabilityReport?,
-        lens: CameraLensInfo?
+        lens: CameraLensInfo?,
+        actualPreviewResolution: Size?
     ): String {
         if (report == null) return "Detecting device capabilities..."
         return buildString {
@@ -268,6 +270,7 @@ object SettingsSheetHelper {
             appendLine("SoC: ${report.hardwareSoC} | RAM: ${report.totalRamMb} MB | GLES ${report.glEsVersion}")
             appendLine("Sensors: Gyro=${report.sensors.hasGyroscope}, Accel=${report.sensors.hasAccelerometer}")
             appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, HEVC 4K60=${report.encoder.hevcSupports4k60}")
+            appendLine("Negotiated CameraX preview stream=${actualPreviewResolution?.let { "${it.width}x${it.height}" } ?: "not bound"}")
             if (lens != null) {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
