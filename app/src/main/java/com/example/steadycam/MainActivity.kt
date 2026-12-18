@@ -914,7 +914,9 @@ class MainActivity : AppCompatActivity() {
                 activeLut = activeLut,
                 colorParams = captureColorParams,
                 aiEnhanceEnabled = runAiEnhancement,
-                isFrontCamera = isFront
+                isFrontCamera = isFront,
+                captureRawJpegPair = is48MpCapture &&
+                    cameraEngine.isFullSensorRawJpegCaptureEnabled()
             ) { result ->
                 runOnUiThread {
                     result.onSuccess { res ->
@@ -928,10 +930,13 @@ class MainActivity : AppCompatActivity() {
                             res.capturedHeight,
                             megapixels
                         )
-                        val msg = if (res.wasProcessed) {
-                            "Saved Original + Graded${if (res.aiEnhanced) " (AI+)" else ""} • $captureSize"
-                        } else {
-                            "Photo saved • $captureSize"
+                        val msg = when {
+                            res.rawDngUri != null ->
+                                "Saved full-sensor JPEG + DNG • $captureSize"
+                            res.wasProcessed ->
+                                "Saved Original + Graded${if (res.aiEnhanced) " (AI+)" else ""} • $captureSize"
+                            else ->
+                                "Photo saved • $captureSize"
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                         refreshGalleryThumbnail()
@@ -1043,6 +1048,7 @@ class MainActivity : AppCompatActivity() {
             activeLens = cameraEngine.getActiveLens(),
             report = cameraEngine.capabilityReport.value,
             actualPreviewResolution = cameraEngine.getBoundPreviewResolution(),
+            fullSensorRawJpegAvailable = cameraEngine.isFullSensorRawJpegAvailable(),
             onRebindRequested = {
                 cameraEngine.bindCamera(this, settingsManager.state.value)
                 updateActiveLensMeta()
