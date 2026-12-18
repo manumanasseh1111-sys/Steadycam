@@ -702,6 +702,15 @@
                     android:textSize="12sp" />
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchLiveEnhance"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Live Video Enhancement (GPU detail + adaptive denoise)"
+                    android:textColor="@color/sc_text_primary"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
                     android:id="@+id/switchAiAeAssist"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -750,36 +759,65 @@
         </ScrollView>
     </FrameLayout>
 
-    <!-- Lens Switcher & Zoom Pill -->
+    <!-- Camera lens and optical-equivalent zoom controls -->
     <LinearLayout
         android:id="@+id/lensZoomRow"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginHorizontal="18dp"
         android:layout_marginBottom="8dp"
         android:background="@drawable/bg_pill_glass"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="8dp"
-        android:paddingVertical="4dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="5dp"
         app:layout_constraintBottom_toTopOf="@id/bottomDock"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
         <LinearLayout
-            android:id="@+id/lensButtonsContainer"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/tvZoomReadout"
-            android:layout_width="wrap_content"
+            <LinearLayout
+                android:id="@+id/lensButtonsContainer"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="horizontal" />
+
+            <TextView
+                android:id="@+id/tvZoomReadout"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="8dp"
+                android:text="1.0x"
+                android:textColor="@color/sc_amber"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/seekZoomPreset"
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:max="4"
+            android:progress="1"
+            android:splitTrack="false"
+            android:contentDescription="Zoom presets from 0.6x to 2.5x" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingHorizontal="8dp"
-            android:text="1.0x"
-            android:textColor="@color/sc_amber"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            android:orientation="horizontal">
+
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:text="0.6x" android:textColor="@color/sc_text_secondary" android:textSize="10sp" />
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:text="1x" android:textColor="@color/sc_text_secondary" android:textSize="10sp" />
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:text="1.5x" android:textColor="@color/sc_text_secondary" android:textSize="10sp" />
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:text="2x" android:textColor="@color/sc_text_secondary" android:textSize="10sp" />
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:text="2.5x" android:textColor="@color/sc_text_secondary" android:textSize="10sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Bottom Cinema Dock -->
