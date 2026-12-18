@@ -68,13 +68,17 @@ object CameraZoomPresets {
      * Physical ultra-wide CameraX routes may have a fixed 1x digital range.
      * Return to the logical parent when a preset moves back to 1x or above.
      */
-    fun shouldUseLogicalParentForPreset(
+    fun shouldReturnToMainCameraForPreset(
         activePhysicalCameraId: String?,
         activeOpticalFactor: Float,
+        activeZoomRatio: Float,
         requestedRatio: Float
-    ): Boolean = activePhysicalCameraId != null &&
-        activeOpticalFactor <= 0.8f &&
-        requestedRatio >= 0.8f
+    ): Boolean {
+        val activeIsUltraWide = activePhysicalCameraId != null ||
+            (activeOpticalFactor.isFinite() && activeOpticalFactor <= 0.8f) ||
+            (activeZoomRatio.isFinite() && activeZoomRatio <= 0.7f)
+        return activeIsUltraWide && requestedRatio >= 0.8f
+    }
 
     fun bestLensForPreset(lenses: List<CameraLensInfo>, requestedRatio: Float): CameraLensInfo? {
         val rear = lenses.filterNot { it.isFront }
