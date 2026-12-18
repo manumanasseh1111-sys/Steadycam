@@ -65,11 +65,24 @@ class FocusPointMapperTest {
 
     @Test
     fun pointsOutsideLetterboxedViewportAreRejected() {
+        // 0.05 maps to x=50px, which is clearly left of the viewport
+        // boundary at 100px (0.1 would sit exactly on the accepted edge).
+        val point = FocusPointMapper.displayToSurface(
+            0.05f,
+            0.5f,
+            transform(left = 100, viewportWidth = 800)
+        )
+        assertNull(point)
+    }
+
+    @Test
+    fun exactViewportBoundaryRemainsFocusable() {
         val point = FocusPointMapper.displayToSurface(
             0.1f,
             0.5f,
             transform(left = 100, viewportWidth = 800)
         )
-        assertNull(point)
+        assertEquals(0.01f, point!!.first, 0.0001f)
+        assertEquals(0.5f, point.second, 0.0001f)
     }
 }
