@@ -319,7 +319,7 @@ class CameraEngine(
             compareBy<CameraLensInfo> { if (it.cameraId == preferred.cameraId) 0 else 1 }
                 .thenBy { kotlin.math.abs(CameraZoomPresets.opticalFactor(it) - preferredFactor) }
         )
-        return ordered.firstOrNull { lens ->
+        val dedicatedUltraWide = ordered.firstOrNull { lens ->
             val supported = cameraXSupportsLens(provider, lens)
             Log.i(
                 TAG,
@@ -331,6 +331,38 @@ class CameraEngine(
             )
             supported
         }
+        if (dedicatedUltraWide != null || !needsUltraWide) return dedicatedUltraWide
+
+        // Some OEMs expose the ultra-wide only through the logical camera's
+        // native zoom range, not as a separate CameraX camera or physical ID.
+        // Accept that route only when CameraX itself reports it can reach the
+        // requested zoom. This avoids pretending a clamped 1x main camera is 0.6x.
+        val logicalRearCandidates = reportLenses
+            .filter { !it.isFront && it.physicalCameraId == null }
+            .distinctBy { it.logicalCameraId }
+            .sortedBy { if (it.logicalCameraId == preferred.logicalCameraId) 0 else 1 }
+
+        for (lens in logicalRearCandidates) {
+            if (!cameraXSupportsLens(provider, lens)) continue
+            val cameraInfo = runCatching {
+                provider.getCameraInfo(buildSelectorForLens(lens))
+            }.getOrNull() ?: continue
+            val minimumZoom = runCatching {
+                cameraInfo.zoomState.value?.minZoomRatio
+            }.getOrNull() ?: continue
+
+            Log.i(
+                TAG,
+                "CameraX logical wide fallback id=" + lens.logicalCameraId +
+                    ", minZoom=" + minimumZoom +
+                    ", requested=" + preferredFactor
+            )
+            if (minimumZoom <= preferredFactor + 0.02f) {
+                return lens
+            }
+        }
+
+        return null
     }
 
     // FIX: also attach the provider to the already-bound Preview.

@@ -936,7 +936,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
         val activeOpticalFactor = CameraZoomPresets.opticalFactor(lens)
         val ultraWideSelected = lens != null && !lens.isFront &&
-            activeOpticalFactor <= 0.75f &&
+            (activeOpticalFactor <= 0.75f || m.zoomRatio <= 0.66f) &&
             kotlin.math.abs(m.zoomRatio - 0.6f) <= 0.06f
         binding.btnUltraWidePreset.isSelected = ultraWideSelected
         binding.btnUltraWidePreset.setTextColor(
@@ -1362,9 +1362,9 @@ class MainActivity : AppCompatActivity() {
 
         val currentLens = cameraEngine.getActiveLens()
         val currentZoom = manualControlsEngine.state.value.zoomRatio
-        val currentIsUltraWide = currentLens != null &&
-            !currentLens.isFront &&
-            CameraZoomPresets.opticalFactor(currentLens) <= 0.75f
+        val currentIsUltraWide = currentLens != null && !currentLens.isFront &&
+            (CameraZoomPresets.opticalFactor(currentLens) <= 0.75f ||
+                abs(currentZoom - 0.6f) <= 0.04f)
         val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
 
         if (isRecording) {
