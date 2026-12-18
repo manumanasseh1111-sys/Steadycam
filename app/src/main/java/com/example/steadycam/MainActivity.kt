@@ -558,16 +558,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             StabilizationMode.HORIZON_LOCK -> {
-                if (cameraEngine.getActiveLens()?.isFront == true) {
-                    "Horizon Lock requires the rear camera."
-                } else {
-                    val hasAbsoluteOrientation = gyroProcessor.hasHorizonOrientation
-                    val hasFallbackFusion = gyroProcessor.hasGyroscope && gyroProcessor.hasAccelerometer
-                    if (!hasAbsoluteOrientation && !hasFallbackFusion) {
+                when {
+                    settingsManager.state.value.captureMode != CaptureMode.VIDEO ->
+                        "Horizon Lock is available in Video mode only."
+                    cameraEngine.getActiveLens()?.isFront == true ->
+                        "Horizon Lock requires the rear camera."
+                    !gyroProcessor.hasHorizonOrientation &&
+                        !(gyroProcessor.hasGyroscope && gyroProcessor.hasAccelerometer) ->
                         "Horizon Lock requires a rotation-vector sensor, or both gyroscope and accelerometer."
-                    } else {
-                        null
-                    }
+                    else -> null
                 }
             }
         }
@@ -641,9 +640,21 @@ class MainActivity : AppCompatActivity() {
                             cameraEngine.capabilityReport.value?.lenses.orEmpty(),
                             0.6f
                         )
-                        if (ultraWide != null) targetCameraId = ultraWide.cameraId
-                        // A logical multi-camera HAL can expose ultra-wide through
-                        // a sub-1x zoom ratio even when it has no separate camera ID.
+                        if (ultraWide != null) {
+                            targetCameraId = ultraWide.cameraId
+                        } else {
+                            // Probe the active logical camera's advertised zoom range.
+                            // If its HAL exposes 0.6x, CameraX routes the request to its
+                            // wider physical module. Otherwise keep the limitation visible.
+                            val reachableWideZoom = cameraEngine.setZoomRatio(0.6f)
+                            if (reachableWideZoom > 0.75f) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "This OnePlus camera driver does not expose 0.6x to CameraX. Horizon Lock will use a tighter crop.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
                         targetZoom = 0.6f
                     } else if (leavingHorizonLock) {
                         targetCameraId = preHorizonLockCameraId ?: activeLens?.cameraId
