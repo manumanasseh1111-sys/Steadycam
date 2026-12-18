@@ -100,27 +100,31 @@ class CameraEngine(
     private var rebindAttempts = 0
 
     @Volatile
+    private var maximumResolutionJpegAvailable = false
+
+    @Volatile
     private var fullSensorRawJpegAvailable = false
 
     @Volatile
     private var fullSensorRawJpegCaptureEnabled = false
 
+    fun isMaximumResolutionJpegAvailable(): Boolean = maximumResolutionJpegAvailable
+
     fun isFullSensorRawJpegAvailable(): Boolean = fullSensorRawJpegAvailable
 
     fun isFullSensorRawJpegCaptureEnabled(): Boolean = fullSensorRawJpegCaptureEnabled
 
-    fun usesFullSensorRawJpeg(lens: CameraLensInfo?, settings: CameraSettingsState): Boolean {
+    private fun usesMaximumResolutionJpeg(
+        lens: CameraLensInfo?,
+        settings: CameraSettingsState
+    ): Boolean {
         val activeLens = lens ?: return false
         if (settings.captureMode != CaptureMode.PHOTO ||
             settings.photoResolution != com.example.steadycam.core.PhotoResolutionOption.MP_48
         ) return false
-        if (
-            activeLens.isFront ||
-            !activeLens.supportsRawCapture ||
-            !activeLens.supportsUltraHighResolutionSensor
-        ) return false
+        if (activeLens.isFront || !activeLens.supportsUltraHighResolutionSensor) return false
         return activeLens.maximumResolutionPhotoSizes.any {
-            it.width.toLong() * it.height >= 40_000_000L
+            it.width.toLong() * it.height >= MIN_48MP_PIXELS
         }
     }
 
@@ -274,16 +278,17 @@ class CameraEngine(
         }
         preview = newPreview
 
-        // Some devices expose full sensor resolution only through the separate
-        // maximum-resolution pixel mode and CameraX's paired RAW+JPEG output.
-        // Confirm CameraX advertises RAW+JPEG for this exact camera before binding it.
+        // Maximum-resolution JPEG is independent of RAW support. Some devices
+        // expose the full-resolution JPEG stream but do not expose a compatible
+        // CameraX RAW+JPEG pair. Do not make the 48 MP JPEG option depend on RAW.
         val hasMaximumResolution48 = !lens.isFront &&
-            lens.supportsRawCapture &&
             lens.supportsUltraHighResolutionSensor &&
             lens.maximumResolutionPhotoSizes.any {
-                it.width.toLong() * it.height >= 40_000_000L
+                it.width.toLong() * it.height >= MIN_48MP_PIXELS
             }
-        val cameraXSupportsRawJpeg = if (hasMaximumResolution48) {
+        maximumResolutionJpegAvailable = hasMaximumResolution48
+
+        val cameraXSupportsRawJpeg = if (hasMaximumResolution48 && lens.supportsRawCapture) {
             runCatching {
                 val info = provider.getCameraInfo(selector)
                 ImageCapture.getImageCaptureCapabilities(info)
@@ -293,9 +298,11 @@ class CameraEngine(
         } else {
             false
         }
-        fullSensorRawJpegAvailable = hasMaximumResolution48 && cameraXSupportsRawJpeg
+        fullSensorRawJpegAvailable = cameraXSupportsRawJpeg
+        val useMaximumResolutionJpeg =
+            usesMaximumResolutionJpeg(lens, settings) && maximumResolutionJpegAvailable
         val useFullSensorRawJpeg =
-            usesFullSensorRawJpeg(lens, settings) && fullSensorRawJpegAvailable
+            useMaximumResolutionJpeg && lens.supportsRawCapture && fullSensorRawJpegAvailable
         fullSensorRawJpegCaptureEnabled = useFullSensorRawJpeg
 
         // ImageCapture is not needed while recording video. Keeping the
@@ -313,10 +320,10 @@ class CameraEngine(
             camera2Controller.configureImageCaptureQuality(
                 builder = captureBuilder,
                 lens = lens,
-                maximumResolutionMode = useFullSensorRawJpeg
+                maximumResolutionMode = useMaximumResolutionJpeg
             )
 
-            if (useFullSensorRawJpeg) {
+            if (useMaximumResolutionJpeg) {
                 captureBuilder.setResolutionSelector(
                     ResolutionSelector.Builder()
                         .setAllowedResolutionMode(
@@ -684,7 +691,7 @@ class CameraEngine(
 
         if (
             settings.photoResolution == com.example.steadycam.core.PhotoResolutionOption.MP_48 &&
-            largestArea >= 40_000_000L
+            largestArea >= MIN_48MP_PIXELS
         ) {
             return largest
         }
@@ -744,5 +751,6 @@ class CameraEngine(
 
     companion object {
         private const val TAG = "CameraEngine"
+        private const val MIN_48MP_PIXELS = 44_000_000L
     }
 }
