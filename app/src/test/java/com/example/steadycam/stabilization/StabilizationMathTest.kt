@@ -68,27 +68,18 @@ class StabilizationMathTest {
     }
 
     @Test
-    fun horizonLockBlurFillCoversDiagonalCornersWithoutScalingForeground() {
-        for (aspect in listOf(9f / 16f, 16f / 9f, 1f)) {
-            val scaleX = if (aspect >= 1f) aspect else 1f
-            val scaleY = if (aspect >= 1f) 1f else 1f / aspect
-            val requiredX = kotlin.math.sqrt(1f + (scaleY / scaleX) * (scaleY / scaleX))
-            val requiredY = kotlin.math.sqrt(1f + (scaleX / scaleY) * (scaleX / scaleY))
-            val backgroundScale =
-                StabilizationEngine.computeHorizonLockBackgroundScale(aspect)
-
-            val requiredScale = maxOf(requiredX, requiredY)
+    fun horizonLockMirrorExtensionKeepsEverySampleInsideTheSameSourceImage() {
+        val samples = listOf(-2.1f, -1.5f, -1.0f, -0.5f, -0.1f, 0f, 0.5f, 1f, 1.1f, 1.5f, 2f, 2.5f, 3.1f)
+        samples.forEach { coordinate ->
+            val mirrored = StabilizationEngine.mirrorExtendTextureCoordinate(coordinate)
             assertTrue(
-                "Blurred background UV scale must stay within source bounds for aspect $aspect",
-                backgroundScale > 0f && backgroundScale * requiredScale <= 1f
-            )
-            assertEquals(
-                "Background fill must not alter the native-scale foreground",
-                1f,
-                StabilizationEngine.HORIZON_LOCK_NATIVE_SCALE,
-                0f
+                "Mirrored texture coordinate must stay within the captured frame: $coordinate -> $mirrored",
+                mirrored in 0f..1f
             )
         }
+        assertEquals(0.1f, StabilizationEngine.mirrorExtendTextureCoordinate(-0.1f), 0.0001f)
+        assertEquals(0.9f, StabilizationEngine.mirrorExtendTextureCoordinate(1.1f), 0.0001f)
+        assertEquals(1f, StabilizationEngine.mirrorExtendTextureCoordinate(1f), 0f)
     }
 
     @Test
