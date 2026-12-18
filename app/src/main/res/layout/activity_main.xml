@@ -35,101 +35,97 @@
         app:layout_constraintTop_toTopOf="parent" />
 
     <!-- Floating titanium control rail. -->
+        <!-- Floating glass control rail, based on the supplied camera reference. -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
-        android:layout_height="52dp"
+        android:layout_height="54dp"
         android:layout_marginStart="14dp"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="14dp"
         android:layout_marginEnd="14dp"
         android:background="@drawable/bg_camera_topbar"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="11dp"
-        android:paddingEnd="7dp"
+        android:paddingStart="9dp"
+        android:paddingEnd="8dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
+
+        <TextView
+            android:id="@+id/btnSettings"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Camera settings"
+            android:gravity="center"
+            android:text="⚙"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="19sp" />
+
+        <TextView
+            android:id="@+id/btnFlash"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Flash and torch"
+            android:gravity="center"
+            android:text="ϟ"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="23sp" />
 
         <TextView
             android:id="@+id/tvBrand"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:gravity="center"
             android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.14"
+            android:letterSpacing="0.16"
             android:text="STEADY"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btnFlash"
-            android:layout_width="34dp"
-            android:layout_height="36dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_camera_icon_button"
-            android:contentDescription="Flash and torch"
-            android:gravity="center"
-            android:text="ϟ"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="20sp" />
-
-        <TextView
-            android:id="@+id/btnResFpsPill"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_camera_chip"
-            android:contentDescription="Resolution and frame rate settings"
-            android:gravity="center"
-            android:minWidth="72dp"
-            android:maxWidth="88dp"
-            android:paddingHorizontal="10dp"
-            android:text="1080p • 30"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btnStabPill"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_camera_chip"
-            android:contentDescription="Stabilization controls"
-            android:gravity="center"
-            android:minWidth="52dp"
-            android:maxWidth="66dp"
-            android:paddingHorizontal="9dp"
-            android:text="GYRO"
-            android:textColor="@color/sc_emerald"
-            android:textSize="10sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btnPerfHud"
-            android:layout_width="30dp"
-            android:layout_height="36dp"
-            android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_camera_icon_button"
-            android:contentDescription="Performance display"
-            android:gravity="center"
-            android:text="FPS"
             android:textColor="@color/sc_text_secondary"
             android:textSize="9sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/btnSettings"
-            android:layout_width="34dp"
-            android:layout_height="36dp"
-            android:background="@drawable/bg_camera_icon_button"
-            android:contentDescription="Camera settings"
+            android:id="@+id/btnResFpsPill"
+            android:layout_width="62dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_camera_chip"
+            android:contentDescription="Resolution and frame rate settings"
             android:gravity="center"
-            android:text="⚙"
+            android:paddingHorizontal="5dp"
+            android:text="1080p&#10;30 FPS"
             android:textColor="@color/sc_text_primary"
-            android:textSize="18sp" />
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnStabPill"
+            android:layout_width="56dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_camera_chip"
+            android:contentDescription="Stabilization controls"
+            android:gravity="center"
+            android:paddingHorizontal="5dp"
+            android:text="GYRO"
+            android:textColor="@color/sc_emerald"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnPerfHud"
+            android:layout_width="34dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Toggle performance display"
+            android:gravity="center"
+            android:text="⋮"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="22sp" />
     </LinearLayout>
 
     <TextView
@@ -148,7 +144,8 @@
         android:letterSpacing="0.02"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topBar" />
+        app:layout_constraintTop_toBottomOf="@id/topBar" /
+        android:visibility="gone">
 
     <LinearLayout
         android:id="@+id/recordingBanner"
@@ -221,13 +218,264 @@
             android:textSize="10sp" />
     </LinearLayout>
 
+    <!-- Focus target overlay. Camera taps still go to the GL preview beneath it. -->
+    <TextView
+        android:id="@+id/focusReticle"
+        android:layout_width="92dp"
+        android:layout_height="92dp"
+        android:background="@drawable/bg_camera_chip"
+        android:gravity="center"
+        android:text="＋"
+        android:textColor="@color/sc_text_primary"
+        android:textSize="32sp"
+        android:fontFamily="sans-serif-light"
+        android:alpha="0.9"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.40" />
+
+    <!-- Compact one-tap controls on the left side of the viewfinder. -->
+    <LinearLayout
+        android:id="@+id/quickSideControls"
+        android:layout_width="54dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="13dp"
+        android:gravity="center"
+        android:orientation="vertical"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.43">
+
+        <TextView
+            android:id="@+id/btnQuickLock"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Toggle exposure lock"
+            android:gravity="center"
+            android:text="AE"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnQuickLevel"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Toggle horizon level overlay"
+            android:gravity="center"
+            android:text="⌖"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="21sp" />
+
+        <TextView
+            android:id="@+id/btnQuickAi"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Toggle AI subject tracking"
+            android:gravity="center"
+            android:text="AI"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Vertical zoom presets available in the current camera engine. -->
+    <LinearLayout
+        android:id="@+id/zoomRail"
+        android:layout_width="64dp"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="13dp"
+        android:background="@drawable/bg_camera_panel"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="8dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.43">
+
+        <TextView
+            android:id="@+id/btnZoom25x"
+            android:layout_width="50dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:gravity="center"
+            android:text="2.5×"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnZoom2x"
+            android:layout_width="50dp"
+            android:layout_height="34dp"
+            android:layout_marginTop="3dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:gravity="center"
+            android:text="2×"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnZoom15x"
+            android:layout_width="50dp"
+            android:layout_height="34dp"
+            android:layout_marginTop="3dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:gravity="center"
+            android:text="1.5×"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnZoom1x"
+            android:layout_width="50dp"
+            android:layout_height="34dp"
+            android:layout_marginTop="3dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:gravity="center"
+            android:text="1×"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnUltraWidePreset"
+            android:layout_width="50dp"
+            android:layout_height="34dp"
+            android:layout_marginTop="3dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:clickable="true"
+            android:contentDescription="Switch to ultra-wide camera"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="0.6×"
+            android:textColor="@color/sc_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvZoomReadout"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:text="1.0×"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Translucent radial quick-action cluster inspired by the supplied reference. -->
+    <FrameLayout
+        android:id="@+id/quickWheel"
+        android:layout_width="214dp"
+        android:layout_height="214dp"
+        android:layout_marginBottom="222dp"
+        android:background="@drawable/bg_camera_icon_button"
+        android:elevation="8dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <TextView
+            android:id="@+id/wheelCenter"
+            android:layout_width="70dp"
+            android:layout_height="70dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_camera_icon_button"
+            android:gravity="center"
+            android:text="SC"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnWheelPhoto"
+            android:layout_width="43dp"
+            android:layout_height="43dp"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Switch to photo mode"
+            android:gravity="center"
+            android:text="◎"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="21sp" />
+
+        <TextView
+            android:id="@+id/btnWheelGallery"
+            android:layout_width="43dp"
+            android:layout_height="43dp"
+            android:layout_gravity="center_vertical|start"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Open gallery"
+            android:gravity="center"
+            android:text="▧"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="22sp" />
+
+        <TextView
+            android:id="@+id/btnWheelVideo"
+            android:layout_width="43dp"
+            android:layout_height="43dp"
+            android:layout_gravity="center_vertical|end"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Switch to video mode"
+            android:gravity="center"
+            android:text="▣"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/btnWheelGrid"
+            android:layout_width="43dp"
+            android:layout_height="43dp"
+            android:layout_gravity="bottom|start"
+            android:layout_marginStart="32dp"
+            android:layout_marginBottom="15dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Toggle viewfinder grid"
+            android:gravity="center"
+            android:text="▦"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="21sp" />
+
+        <TextView
+            android:id="@+id/btnWheelSettings"
+            android:layout_width="43dp"
+            android:layout_height="43dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="32dp"
+            android:layout_marginBottom="15dp"
+            android:background="@drawable/bg_camera_icon_button"
+            android:contentDescription="Open camera settings"
+            android:gravity="center"
+            android:text="⚙"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="19sp" />
+    </FrameLayout>
+
     <FrameLayout
         android:id="@+id/panelContainer"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="10dp"
         android:layout_marginBottom="8dp"
-        app:layout_constraintBottom_toTopOf="@id/lensZoomRow"
+        app:layout_constraintBottom_toTopOf="@id/bottomDock"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
@@ -756,76 +1004,30 @@
     </FrameLayout>
 
     <!-- Refined optical zoom and lens selector. -->
+        <!-- Hidden compatibility holder for dynamic lens chips and the original seekbar. -->
     <LinearLayout
         android:id="@+id/lensZoomRow"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="20dp"
-        android:layout_marginEnd="20dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_camera_panel"
-        android:orientation="vertical"
-        android:paddingStart="14dp"
-        android:paddingTop="9dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="5dp"
+        android:visibility="gone"
         app:layout_constraintBottom_toTopOf="@id/bottomDock"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
-
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="38dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:id="@+id/lensButtonsContainer"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-
-            <TextView
-                android:id="@+id/btnUltraWidePreset"
-                android:layout_width="48dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="5dp"
-                android:background="@drawable/bg_camera_chip_selector"
-                android:clickable="true"
-                android:contentDescription="Switch to ultra-wide camera"
-                android:focusable="true"
-                android:gravity="center"
-                android:text="0.6×"
-                android:textColor="@color/sc_text_secondary"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvZoomReadout"
-                android:layout_width="48dp"
-                android:layout_height="34dp"
-                android:background="@drawable/bg_camera_chip"
-                android:gravity="center"
-                android:text="1.0×"
-                android:textColor="@color/sc_text_primary"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
+            android:id="@+id/lensButtonsContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
         <SeekBar
             android:id="@+id/seekZoomPreset"
             android:layout_width="match_parent"
-            android:layout_height="25dp"
-            android:layout_marginTop="1dp"
+            android:layout_height="wrap_content"
             android:max="4"
-            android:progress="1"
-            android:splitTrack="false"
-            android:contentDescription="Zoom presets from 0.6x to 2.5x" />
+            android:progress="1" />
     </LinearLayout>
 
     <!-- iOS-inspired mode selector and capture dock. -->
+        <!-- Glass mode selector and capture dock. -->
     <LinearLayout
         android:id="@+id/bottomDock"
         android:layout_width="0dp"
@@ -836,17 +1038,17 @@
         android:background="@drawable/bg_camera_dock"
         android:elevation="10dp"
         android:orientation="vertical"
-        android:paddingStart="14dp"
-        android:paddingTop="11dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="13dp"
+        android:paddingStart="11dp"
+        android:paddingTop="9dp"
+        android:paddingEnd="11dp"
+        android:paddingBottom="10dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="38dp"
+            android:layout_height="39dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -854,7 +1056,7 @@
                 android:id="@+id/tabPro"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
-                android:layout_marginEnd="5dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_camera_chip_selector"
                 android:gravity="center"
@@ -864,10 +1066,36 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/btnModeVideo"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="3dp"
+                android:layout_weight="1.15"
+                android:background="@drawable/bg_camera_mode_selector"
+                android:gravity="center"
+                android:text="VIDEO"
+                android:textColor="@color/sc_text_secondary"
+                android:textSize="9sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnModePhoto"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="3dp"
+                android:layout_weight="1.15"
+                android:background="@drawable/bg_camera_mode_selector"
+                android:gravity="center"
+                android:text="PHOTO"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="9sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/tabLut"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
-                android:layout_marginEnd="5dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_camera_chip_selector"
                 android:gravity="center"
@@ -877,40 +1105,13 @@
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/btnModePhoto"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginStart="3dp"
-                android:layout_weight="1.4"
-                android:background="@drawable/bg_camera_mode_selector"
-                android:gravity="center"
-                android:text="PHOTO"
-                android:textColor="@color/sc_text_primary"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnModeVideo"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="3dp"
-                android:layout_weight="1.4"
-                android:background="@drawable/bg_camera_mode_selector"
-                android:gravity="center"
-                android:text="VIDEO"
-                android:textColor="@color/sc_text_secondary"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-
-            <TextView
                 android:id="@+id/tabStabAi"
                 android:layout_width="0dp"
                 android:layout_height="34dp"
-                android:layout_marginStart="5dp"
-                android:layout_weight="1.15"
+                android:layout_weight="1.05"
                 android:background="@drawable/bg_camera_chip_selector"
                 android:gravity="center"
-                android:text="STAB · AI"
+                android:text="MORE"
                 android:textColor="@color/sc_text_secondary"
                 android:textSize="9sp"
                 android:textStyle="bold" />
@@ -919,13 +1120,13 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginTop="7dp"
+            android:layout_marginTop="5dp"
             android:background="@color/sc_stroke_subtle" />
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="94dp"
-            android:layout_marginTop="5dp"
+            android:layout_height="88dp"
+            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -934,7 +1135,6 @@
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:gravity="center_vertical">
-
                 <ImageView
                     android:id="@+id/btnGallery"
                     android:layout_width="48dp"
@@ -960,7 +1160,6 @@
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1">
-
                 <TextView
                     android:id="@+id/btnSwitchCamera"
                     android:layout_width="48dp"
