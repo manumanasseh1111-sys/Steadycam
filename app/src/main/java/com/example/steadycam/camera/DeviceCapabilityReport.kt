@@ -22,6 +22,7 @@ data class CameraLensInfo(
     val supportsManualSensor: Boolean,
     val supportsManualPostProcessing: Boolean,
     val supportsReadSensorSettings: Boolean,
+    val supportsRawCapture: Boolean,
     val supportsOis: Boolean,
     val supportsDeviceEis: Boolean,
     val supportsManualFocus: Boolean,
