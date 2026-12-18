@@ -800,7 +800,6 @@
                 android:gravity="center"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="6dp"
-                android:selected="false"
                 android:text="0.6x"
                 android:textColor="@color/sc_text_secondary"
                 android:textSize="12sp"
