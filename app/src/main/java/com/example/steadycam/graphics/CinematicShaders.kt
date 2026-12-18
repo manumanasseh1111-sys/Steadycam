@@ -19,6 +19,7 @@ object CinematicShaders {
         uniform mat3 uStabMatrix;
         uniform vec2 uAspectScale;
         uniform int uRotateOutput90;
+        uniform float uHorizonLockBackgroundScale;
 
         out vec2 vTexCoord;
         out vec2 vBackgroundTexCoord;
@@ -42,11 +43,21 @@ object CinematicShaders {
             vec3 warped = uStabMatrix * vec3(centered, 1.0);
             vec2 unwarpedUv = (warped.xy / max(0.0001, warped.z)) / uAspectScale + 0.5;
 
-            // Preserve the unwarped camera image as a background source. When
-            // stabilization rotates the foreground beyond the source rectangle,
-            // the fragment shader uses a blurred version of this frame to fill
-            // the newly exposed corners without zooming the sharp foreground.
-            vec4 backgroundUv = uTexMatrix * vec4(outputUv, 0.0, 1.0);
+            // Background fill normally follows the unwarped frame. Horizon
+            // Lock supplies a larger scale here so the blurred fill uses the
+            // SAME rotation as the sharp foreground and covers corners exposed
+            // at extreme phone angles. The foreground itself stays at 1.0x.
+            vec2 backgroundOutputUv = outputUv;
+            if (uHorizonLockBackgroundScale > 1.0001) {
+                vec3 backgroundWarped = uStabMatrix * vec3(
+                    centered * uHorizonLockBackgroundScale,
+                    1.0
+                );
+                backgroundOutputUv =
+                    (backgroundWarped.xy / max(0.0001, backgroundWarped.z)) /
+                    uAspectScale + 0.5;
+            }
+            vec4 backgroundUv = uTexMatrix * vec4(backgroundOutputUv, 0.0, 1.0);
             vBackgroundTexCoord = backgroundUv.xy;
 
             vec4 camUv = uTexMatrix * vec4(unwarpedUv, 0.0, 1.0);
@@ -100,10 +111,6 @@ object CinematicShaders {
 
             uniform int uCompareEnabled;
             uniform float uCompareSplit;
-            // When Horizon Lock is active, fill exposed corners by mirroring
-            // the transformed source itself. This keeps one coherent moving
-            // image and avoids both digital zoom and a stationary backdrop.
-            uniform int uHorizonLockEdgeFill;
 
             in vec2 vTexCoord;
             in vec2 vBackgroundTexCoord;
@@ -112,14 +119,6 @@ object CinematicShaders {
 
             vec3 sampleSource(vec2 uv) {
                 return texture(uSourceTex, clamp(uv, 0.001, 0.999)).rgb;
-            }
-
-            // Mirror-repeat extension is continuous at the image boundary and
-            // uses the same rotated frame. Unlike an unrotated blurred backdrop,
-            // it cannot create a second stationary copy of the scene.
-            vec2 mirrorRepeatUv(vec2 uv) {
-                vec2 repeated = mod(uv, 2.0);
-                return 1.0 - abs(repeated - 1.0);
             }
 
             // CAS-compatible transfer functions. Camera textures are gamma encoded;
@@ -207,28 +206,20 @@ object CinematicShaders {
                 // the transformed image. Most pixels take this fast path during
                 // ordinary preview and stabilization, which keeps GPU cost low.
                 if (foregroundWeight < 0.999) {
-                    if (uHorizonLockEdgeFill == 1) {
-                        // No zoom: reflect only the pixels needed beyond the
-                        // rotated source bounds. The reflection follows the same
-                        // stabilization matrix, so the whole frame rotates as one.
-                        vec3 edgeFill = sampleSource(mirrorRepeatUv(vTexCoord));
-                        orig = mix(edgeFill, orig, foregroundWeight);
-                    } else {
-                        vec2 backgroundUv = clamp(vBackgroundTexCoord, vec2(0.001), vec2(0.999));
-                        vec2 blurStep = max(uTexelSize, vec2(1.0 / 4096.0)) * 3.0;
-                        vec3 backdrop =
-                            sampleSource(backgroundUv) +
-                            sampleSource(backgroundUv + vec2(blurStep.x, 0.0)) +
-                            sampleSource(backgroundUv - vec2(blurStep.x, 0.0)) +
-                            sampleSource(backgroundUv + vec2(0.0, blurStep.y)) +
-                            sampleSource(backgroundUv - vec2(0.0, blurStep.y)) +
-                            sampleSource(backgroundUv + blurStep) +
-                            sampleSource(backgroundUv - blurStep) +
-                            sampleSource(backgroundUv + vec2(blurStep.x, -blurStep.y)) +
-                            sampleSource(backgroundUv + vec2(-blurStep.x, blurStep.y));
-                        backdrop = backdrop / 9.0;
-                        orig = mix(backdrop, orig, foregroundWeight);
-                    }
+                    vec2 backgroundUv = clamp(vBackgroundTexCoord, vec2(0.001), vec2(0.999));
+                    vec2 blurStep = max(uTexelSize, vec2(1.0 / 4096.0)) * 3.0;
+                    vec3 backdrop =
+                        sampleSource(backgroundUv) +
+                        sampleSource(backgroundUv + vec2(blurStep.x, 0.0)) +
+                        sampleSource(backgroundUv - vec2(blurStep.x, 0.0)) +
+                        sampleSource(backgroundUv + vec2(0.0, blurStep.y)) +
+                        sampleSource(backgroundUv - vec2(0.0, blurStep.y)) +
+                        sampleSource(backgroundUv + blurStep) +
+                        sampleSource(backgroundUv - blurStep) +
+                        sampleSource(backgroundUv + vec2(blurStep.x, -blurStep.y)) +
+                        sampleSource(backgroundUv + vec2(-blurStep.x, blurStep.y));
+                    backdrop = backdrop / 9.0;
+                    orig = mix(backdrop, orig, foregroundWeight);
                 }
 
                 if (uCompareEnabled == 1) {
