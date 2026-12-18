@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -59,6 +60,86 @@ class MediaGalleryManager(private val context: Context) {
             MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
             return Uri.fromFile(file)
         }
+    }
+
+    /**
+     * Saves the camera-produced JPEG bytes without decoding and recompressing pixels.
+     * The EXIF orientation tag is updated in-place so galleries display the capture
+     * upright while preserving the original JPEG image data.
+     */
+    fun savePhotoJpegBytes(
+        jpegBytes: ByteArray,
+        displayName: String,
+        orientationDegrees: Int
+    ): Uri? {
+        val resolver = context.contentResolver
+        val subFolder = "Pictures/SteadyCamPro/Originals"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, subFolder)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            try {
+                resolver.openOutputStream(uri)?.use { output ->
+                    output.write(jpegBytes)
+                    output.flush()
+                } ?: error("Unable to open the original photo output stream")
+
+                writeExifOrientation(uri, orientationDegrees)
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return uri
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        } else {
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "SteadyCamPro/Originals"
+            ).apply { mkdirs() }
+            val file = File(dir, displayName)
+            FileOutputStream(file).use { output ->
+                output.write(jpegBytes)
+                output.flush()
+            }
+            runCatching {
+                val exif = ExifInterface(file.absolutePath)
+                exif.setAttribute(
+                    ExifInterface.TAG_ORIENTATION,
+                    orientationToExifValue(orientationDegrees).toString()
+                )
+                exif.saveAttributes()
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
+            return Uri.fromFile(file)
+        }
+    }
+
+    private fun writeExifOrientation(uri: Uri, orientationDegrees: Int) {
+        val normalized = ((orientationDegrees % 360) + 360) % 360
+        if (normalized == 0) return
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "rw") ?: return
+        descriptor.use {
+            val exif = ExifInterface(it.fileDescriptor)
+            exif.setAttribute(
+                ExifInterface.TAG_ORIENTATION,
+                orientationToExifValue(normalized).toString()
+            )
+            exif.saveAttributes()
+        }
+    }
+
+    private fun orientationToExifValue(degrees: Int): Int = when (((degrees % 360) + 360) % 360) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
     }
 
     fun saveVideoFile(sourceFile: File, displayName: String): Uri? {
