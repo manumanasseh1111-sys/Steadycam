@@ -33,23 +33,10 @@ class Camera2Controller(
     fun <T> configureUseCaseSession(
         builder: ExtendableBuilder<T>,
         lens: CameraLensInfo?,
-        targetFps: Int,
         stabilizationMode: StabilizationMode,
         captureMode: CaptureMode
     ) {
         val extender = Camera2Interop.Extender(builder)
-
-        val chosenFpsRange = chooseBestFpsRange(
-            lens?.supportedFpsRanges.orEmpty(),
-            targetFps
-        )
-
-        if (chosenFpsRange != null) {
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                chosenFpsRange
-            )
-        }
 
         // India uses 50 Hz mains power. Prefer the camera's native 50 Hz
         // anti-banding mode to reduce indoor fluorescent/LED flicker and exposure
