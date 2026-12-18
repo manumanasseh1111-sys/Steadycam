@@ -113,7 +113,11 @@ class CameraEngine(
         if (settings.captureMode != CaptureMode.PHOTO ||
             settings.photoResolution != com.example.steadycam.core.PhotoResolutionOption.MP_48
         ) return false
-        if (activeLens.isFront || !activeLens.supportsRawCapture) return false
+        if (
+            activeLens.isFront ||
+            !activeLens.supportsRawCapture ||
+            !activeLens.supportsUltraHighResolutionSensor
+        ) return false
         return activeLens.maximumResolutionPhotoSizes.any {
             it.width.toLong() * it.height >= 40_000_000L
         }
@@ -281,6 +285,7 @@ class CameraEngine(
         // Confirm CameraX advertises RAW+JPEG for this exact camera before binding it.
         val hasMaximumResolution48 = !lens.isFront &&
             lens.supportsRawCapture &&
+            lens.supportsUltraHighResolutionSensor &&
             lens.maximumResolutionPhotoSizes.any {
                 it.width.toLong() * it.height >= 40_000_000L
             }
