@@ -275,6 +275,7 @@ class CameraEngine(
         camera2Controller.configureUseCaseSession(
             builder = previewBuilder,
             lens = lens,
+            targetFps = settings.targetFps,
             stabilizationMode = settings.stabilizationMode,
             captureMode = settings.captureMode
         )
