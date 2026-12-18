@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.graphics.ImageFormat
 import android.net.Uri
 import android.util.Log
 import androidx.camera.core.ImageCapture
@@ -28,7 +29,8 @@ data class PhotoCaptureResult(
     val wasProcessed: Boolean,
     val aiEnhanced: Boolean,
     val capturedWidth: Int,
-    val capturedHeight: Int
+    val capturedHeight: Int,
+    val rawDngUri: Uri? = null
 )
 
 /**
@@ -51,8 +53,14 @@ class PhotoCaptureEngine(
         colorParams: ColorGradeParams,
         aiEnhanceEnabled: Boolean,
         isFrontCamera: Boolean,
+        captureRawJpegPair: Boolean = false,
         onComplete: (Result<PhotoCaptureResult>) -> Unit
     ) {
+        if (captureRawJpegPair) {
+            captureFullSensorRawJpegPair(imageCapture, executor, onComplete)
+            return
+        }
+
         imageCapture.takePicture(
             executor,
             object : ImageCapture.OnImageCapturedCallback() {
@@ -177,6 +185,114 @@ class PhotoCaptureEngine(
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    onComplete(Result.failure(exception))
+                }
+            }
+        )
+    }
+
+    private fun captureFullSensorRawJpegPair(
+        imageCapture: ImageCapture,
+        executor: Executor,
+        onComplete: (Result<PhotoCaptureResult>) -> Unit
+    ) {
+        val timestamp = System.currentTimeMillis()
+        val dngTarget = galleryManager.prepareCameraXPhotoOutput(
+            displayName = "SC_RAW_$timestamp.dng",
+            mimeType = "image/x-adobe-dng",
+            relativeFolder = "Pictures/SteadyCamPro/RAW"
+        )
+        val jpegTarget = galleryManager.prepareCameraXPhotoOutput(
+            displayName = "SC_ORIG_$timestamp.jpg",
+            mimeType = "image/jpeg",
+            relativeFolder = "Pictures/SteadyCamPro/Originals"
+        )
+
+        val lock = Any()
+        var jpegUri: Uri? = null
+        var dngUri: Uri? = null
+        var completed = false
+
+        fun finishSuccessIfReady() {
+            val savedJpeg: Uri
+            val savedDng: Uri
+            synchronized(lock) {
+                if (completed || jpegUri == null || dngUri == null) return
+                completed = true
+                savedJpeg = jpegUri!!
+                savedDng = dngUri!!
+            }
+
+            val dimensions = galleryManager.getPhotoDimensions(savedJpeg)
+            if (dimensions == null) {
+                galleryManager.deleteCameraXPhoto(savedJpeg)
+                galleryManager.deleteCameraXPhoto(savedDng)
+                onComplete(Result.failure(IllegalStateException(
+                    "Full-resolution JPEG saved, but its pixel dimensions could not be read."
+                )))
+                return
+            }
+
+            onComplete(
+                Result.success(
+                    PhotoCaptureResult(
+                        originalUri = savedJpeg,
+                        processedUri = null,
+                        wasProcessed = false,
+                        aiEnhanced = false,
+                        capturedWidth = dimensions.first,
+                        capturedHeight = dimensions.second,
+                        rawDngUri = savedDng
+                    )
+                )
+            )
+        }
+
+        imageCapture.takePicture(
+            dngTarget.options,
+            jpegTarget.options,
+            executor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    val isJpeg = outputFileResults.imageFormat == ImageFormat.JPEG
+                    val uri = outputFileResults.savedUri ?: if (isJpeg) {
+                        jpegTarget.fallbackUri
+                    } else {
+                        dngTarget.fallbackUri
+                    }
+
+                    if (uri == null) {
+                        onError(ImageCaptureException(
+                            ImageCapture.ERROR_FILE_IO,
+                            "CameraX did not return a saved URI for the RAW+JPEG output.",
+                            null
+                        ))
+                        return
+                    }
+
+                    galleryManager.publishCameraXPhoto(uri)
+                    synchronized(lock) {
+                        if (completed) {
+                            galleryManager.deleteCameraXPhoto(uri)
+                            return
+                        }
+                        if (isJpeg) jpegUri = uri else dngUri = uri
+                    }
+                    finishSuccessIfReady()
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    val cleanupJpeg: Uri?
+                    val cleanupDng: Uri?
+                    synchronized(lock) {
+                        if (completed) return
+                        completed = true
+                        cleanupJpeg = jpegUri ?: jpegTarget.fallbackUri
+                        cleanupDng = dngUri ?: dngTarget.fallbackUri
+                    }
+                    galleryManager.deleteCameraXPhoto(cleanupJpeg)
+                    galleryManager.deleteCameraXPhoto(cleanupDng)
+                    Log.e(TAG, "Full-sensor RAW+JPEG capture failed", exception)
                     onComplete(Result.failure(exception))
                 }
             }
