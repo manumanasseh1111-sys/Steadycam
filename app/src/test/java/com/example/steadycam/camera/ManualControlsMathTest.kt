@@ -7,38 +7,26 @@ import org.junit.Test
 class ManualControlsMathTest {
 
     @Test
-    fun mainRearReferenceUsesLongestEquivalentFocalRatherThanIdOrder() {
-        assertEquals(
-            1,
-            RearCameraReferenceSelector.chooseIndex(
-                isLogicalMultiCamera = listOf(false, false, false),
-                equivalentFocalLengths35mm = listOf(13f, 26f, 20f),
-                rawFocalLengthsMm = listOf(2.5f, 4.7f, 3.4f)
-            )
+    fun oisMainCameraOutranksHigherResolutionAuxiliaryRoute() {
+        assertTrue(
+            CameraZoomPresets.compareMainRearLensPriority(
+                firstSupportsOis = true,
+                firstPhotoPixels = 12_000_000L,
+                secondSupportsOis = false,
+                secondPhotoPixels = 48_000_000L
+            ) > 0
         )
     }
 
     @Test
-    fun logicalRearCameraIsUsedOnlyWhenNoStandaloneRearCameraExists() {
-        assertEquals(
-            1,
-            RearCameraReferenceSelector.chooseIndex(
-                isLogicalMultiCamera = listOf(true, true),
-                equivalentFocalLengths35mm = listOf(20f, 26f),
-                rawFocalLengthsMm = listOf(3.5f, 4.7f)
-            )
-        )
-    }
-
-    @Test
-    fun invalidReferenceMetadataDoesNotSelectAnArbitraryCamera() {
-        assertEquals(
-            null,
-            RearCameraReferenceSelector.chooseIndex(
-                isLogicalMultiCamera = listOf(false, false),
-                equivalentFocalLengths35mm = listOf(null, Float.NaN),
-                rawFocalLengthsMm = listOf(null, 0f)
-            )
+    fun higherResolutionWinsWhenRearCandidatesHaveSameOisSupport() {
+        assertTrue(
+            CameraZoomPresets.compareMainRearLensPriority(
+                firstSupportsOis = false,
+                firstPhotoPixels = 48_000_000L,
+                secondSupportsOis = false,
+                secondPhotoPixels = 16_000_000L
+            ) > 0
         )
     }
 
