@@ -1320,10 +1320,7 @@ class MainActivity : AppCompatActivity() {
         // Optical lens changes require a camera-session rebind, so only allow
         // those between clips. Digital zoom remains available during recording.
         if (isRecording && targetLens != null && targetLens.cameraId != currentLens.cameraId) {
-            val applied = cameraEngine.setZoomRatio(
-                requested,
-                opticalZoomFactorOverride = if (useMainRearZoomReference) 1.0f else null
-            )
+            val applied = cameraEngine.setZoomRatio(requested)
             if (abs(applied - requested) > 0.04f) {
                 Toast.makeText(
                     this,
@@ -1346,7 +1343,10 @@ class MainActivity : AppCompatActivity() {
             updateActiveLensMeta()
             rebuildStabModeButtons()
         } else {
-            val applied = cameraEngine.setZoomRatio(requested)
+            val applied = cameraEngine.setZoomRatio(
+                requested,
+                opticalZoomFactorOverride = if (useMainRearZoomReference) 1.0f else null
+            )
             if (abs(applied - requested) > 0.04f) {
                 val actualText = String.format(java.util.Locale.US, "%.1f", applied)
                 Toast.makeText(
