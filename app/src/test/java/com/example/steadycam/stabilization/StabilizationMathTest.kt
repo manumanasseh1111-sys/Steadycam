@@ -77,13 +77,16 @@ class StabilizationMathTest {
             val backgroundScale =
                 StabilizationEngine.computeHorizonLockBackgroundScale(aspect)
 
+            val requiredScale = maxOf(requiredX, requiredY)
             assertTrue(
-                "Blurred background must cover diagonal corners for aspect $aspect",
-                backgroundScale >= maxOf(requiredX, requiredY)
+                "Blurred background UV scale must stay within source bounds for aspect $aspect",
+                backgroundScale > 0f && backgroundScale * requiredScale <= 1f
             )
-            assertTrue(
+            assertEquals(
                 "Background fill must not alter the native-scale foreground",
-                StabilizationEngine.HORIZON_LOCK_NATIVE_SCALE == 1f
+                1f,
+                StabilizationEngine.HORIZON_LOCK_NATIVE_SCALE,
+                0f
             )
         }
     }
