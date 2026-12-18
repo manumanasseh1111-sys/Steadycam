@@ -22,6 +22,7 @@ object CinematicShaders {
 
         out vec2 vTexCoord;
         out vec2 vScreenUv;
+        out vec2 vStabilizedUv;
 
         void main() {
             gl_Position = aPosition;
@@ -40,6 +41,7 @@ object CinematicShaders {
             vec2 centered = (outputUv - 0.5) * uAspectScale;
             vec3 warped = uStabMatrix * vec3(centered, 1.0);
             vec2 unwarpedUv = (warped.xy / max(0.0001, warped.z)) / uAspectScale + 0.5;
+            vStabilizedUv = unwarpedUv;
 
             vec4 camUv = uTexMatrix * vec4(unwarpedUv, 0.0, 1.0);
             vTexCoord = camUv.xy;
@@ -92,9 +94,11 @@ object CinematicShaders {
 
             uniform int uCompareEnabled;
             uniform float uCompareSplit;
+            uniform int uNoCrop;
 
             in vec2 vTexCoord;
             in vec2 vScreenUv;
+            in vec2 vStabilizedUv;
             out vec4 fragColor;
 
             vec3 sampleSource(vec2 uv) {
@@ -171,6 +175,16 @@ object CinematicShaders {
             }
 
             void main() {
+                // Crop-free 360° correction rotates the image at 1x. Do not
+                // clamp out-of-frame UVs to edge pixels; show black corners.
+                if (uNoCrop == 1 && (
+                    any(lessThan(vStabilizedUv, vec2(0.0))) ||
+                    any(greaterThan(vStabilizedUv, vec2(1.0)))
+                )) {
+                    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
+
                 vec3 orig = sampleSource(vTexCoord);
 
                 if (uCompareEnabled == 1) {
