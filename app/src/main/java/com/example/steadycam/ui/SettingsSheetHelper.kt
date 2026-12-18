@@ -101,9 +101,13 @@ object SettingsSheetHelper {
         val rb4k = view.findViewById<RadioButton>(R.id.rb4k)
         val rb1080 = view.findViewById<RadioButton>(R.id.rb1080p)
         val rb720 = view.findViewById<RadioButton>(R.id.rb720p)
-        // Native Camera2 video uses MediaRecorder-class outputs. SurfaceTexture
-        // preview sizes alone are not sufficient evidence for a recorder stream.
-        val camera60Sizes = activeLens?.supported60FpsRecordingSizes.orEmpty()
+        // Prefer a direct Camera2 recorder stream when one exists. If the HAL
+        // exposes 60 FPS only for the CameraX SurfaceTexture preview, SteadyCam
+        // can encode those frames through its GL/MediaCodec path instead.
+        val recorder60Sizes = activeLens?.supported60FpsRecordingSizes.orEmpty()
+        val preview60Sizes = activeLens?.supported60FpsSizes.orEmpty()
+        val useCameraX60Fallback = recorder60Sizes.isEmpty() && preview60Sizes.isNotEmpty()
+        val camera60Sizes = if (recorder60Sizes.isNotEmpty()) recorder60Sizes else preview60Sizes
 
         val encoderCan4k = when {
             current.useHevc && current.targetFps >= 60 ->
@@ -182,14 +186,18 @@ object SettingsSheetHelper {
         }
         val hasNativeAe60Range = hasFixed60AeRange || hasAdaptive60AeRange
         rb60.text = when {
-            can60AtCurrentResolution && hasFixed60AeRange -> "Native 60 FPS"
-            can60AtCurrentResolution && hasAdaptive60AeRange -> "Up to 60 FPS (adaptive exposure)"
-            any60Fps && hasNativeAe60Range -> "60 FPS (auto lower resolution)"
-            constrainedSessionHas60 -> "60 FPS (no compatible recorder stream)"
+            can60AtCurrentResolution && hasFixed60AeRange ->
+                if (useCameraX60Fallback) "CameraX/GL 60 FPS" else "Native 60 FPS"
+            can60AtCurrentResolution && hasAdaptive60AeRange ->
+                if (useCameraX60Fallback) "CameraX/GL 60 FPS (adaptive exposure)" else "Up to 60 FPS (adaptive exposure)"
+            any60Fps && hasNativeAe60Range ->
+                if (useCameraX60Fallback) "60 FPS (CameraX/GL, lower resolution)" else "60 FPS (auto lower resolution)"
+            constrainedSessionHas60 -> "60 FPS (high-speed session only; not enabled)"
             else -> "60 FPS (not exposed by Camera2)"
         }
-        // The app's native Camera2 recorder path uses regular recording sessions,
-        // with a real MediaRecorder surface and an advertised AE range containing 60.
+        // Enable only when a 60-FPS encoder-compatible stream and a Camera2 AE range
+        // are both advertised. MainActivity verifies the negotiated CameraX range
+        // again before allowing the GL fallback to record at 60 FPS.
         rb60.isEnabled = any60Fps && hasNativeAe60Range
         if (current.targetFps == 60 && rb60.isEnabled) rb60.isChecked = true else rb30.isChecked = true
 
