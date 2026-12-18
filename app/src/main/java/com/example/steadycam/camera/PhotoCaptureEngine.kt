@@ -8,6 +8,7 @@ import android.graphics.ImageFormat
 import android.net.Uri
 import android.util.Log
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ExperimentalImageCaptureOutputFormat
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.exifinterface.media.ExifInterface
@@ -191,6 +192,7 @@ class PhotoCaptureEngine(
         )
     }
 
+    @OptIn(ExperimentalImageCaptureOutputFormat::class)
     private fun captureFullSensorRawJpegPair(
         imageCapture: ImageCapture,
         executor: Executor,
