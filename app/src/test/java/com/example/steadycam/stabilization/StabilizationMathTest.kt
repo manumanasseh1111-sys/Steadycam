@@ -58,6 +58,24 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun cropFreeHorizonLockPreservesNativeScale() {
+        val scale = StabilizationEngine.computeHorizonLockScale(
+            aspectRatio = 9f / 16f,
+            allowDigitalCrop = false
+        )
+        assertEquals(1f, scale, 0f)
+    }
+
+    @Test
+    fun fillFrameHorizonLockKeepsItsExistingDiagonalCropWhenEnabled() {
+        val scale = StabilizationEngine.computeHorizonLockScale(
+            aspectRatio = 9f / 16f,
+            allowDigitalCrop = true
+        )
+        assertTrue("Filling the frame through all roll angles needs a crop", scale > 1.9f)
+    }
+
+    @Test
     fun fullHorizonLockCropCoversEveryPossibleRollAngle() {
         val aspect = 9f / 16f
         val maxShift = 0.05f
