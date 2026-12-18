@@ -97,7 +97,7 @@ class CameraEngine(
         private set
 
     /** Non-null only when a direct 60fps CameraX Recorder session was successfully bound. */
-    var videoCapture: VideoCapture<Recorder>? = null
+    private var directVideoCaptureUseCase: VideoCapture<Recorder>? = null
         private set
 
     @Volatile
@@ -106,7 +106,7 @@ class CameraEngine(
     fun isDirectVideoCapture60Ready(): Boolean = directVideoCapture60Ready
 
     fun getVideoCapture(): VideoCapture<Recorder>? =
-        videoCapture.takeIf { directVideoCapture60Ready }
+        directVideoCaptureUseCase.takeIf { directVideoCapture60Ready }
 
     private var surfaceProvider: Preview.SurfaceProvider? = null
     private var analyzer: ImageAnalysis.Analyzer? = null
@@ -671,7 +671,7 @@ class CameraEngine(
         } else {
             null
         }
-        videoCapture = newVideoCapture
+        directVideoCaptureUseCase = newVideoCapture
         directVideoCapture60Ready = false
 
         // Maximum-resolution JPEG is independent of RAW support. Some devices
@@ -829,7 +829,7 @@ class CameraEngine(
             supportedSessionRanges.none { it.lower <= 60 && it.upper >= 60 }
         ) {
             activeUseCases.remove(newVideoCapture)
-            videoCapture = null
+            directVideoCaptureUseCase = null
             val previewOnlyConfig = SessionConfig.Builder(
                 *activeUseCases.toTypedArray()
             ).build()
