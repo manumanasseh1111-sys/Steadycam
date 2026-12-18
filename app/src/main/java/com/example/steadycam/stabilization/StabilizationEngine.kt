@@ -308,9 +308,12 @@ class StabilizationEngine(
         // worst possible roll angle. Recomputing crop from the current angle
         // causes visible zoom breathing as the phone rotates.
         val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            computeCropScaleForFullHorizonLock(
-                maxShiftUv = 0f,
-                aspectRatio = aspectRatio
+            // Preserve every source pixel in 360° lock. Rotated corners are
+            // rendered black by the fragment shader instead of zooming/cropping
+            // roughly half the frame to keep the viewport completely filled.
+            computeHorizonLockScale(
+                aspectRatio = aspectRatio,
+                allowDigitalCrop = false
             )
         } else {
             computeCropScaleForTransform(
@@ -424,6 +427,17 @@ class StabilizationEngine(
          * This is the analytical worst-case rectangle fit, equivalent to reserving
          * the frame's full diagonal, with extra room for the maximum EIS translation.
          */
+        fun computeHorizonLockScale(
+            aspectRatio: Float,
+            allowDigitalCrop: Boolean
+        ): Float {
+            if (!allowDigitalCrop) return 1f
+            return computeCropScaleForFullHorizonLock(
+                maxShiftUv = 0f,
+                aspectRatio = aspectRatio
+            )
+        }
+
         fun computeCropScaleForFullHorizonLock(
             maxShiftUv: Float,
             aspectRatio: Float
