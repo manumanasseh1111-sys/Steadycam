@@ -149,8 +149,11 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 // A variable 30-60 range only allows up to 60; AE may still
                 // choose 30 in low light. Advertise guaranteed 60 only when the
                 // camera exposes a fixed 60-60 range.
-                val has60FpsAeRange = fpsRanges.any {
-                    it.lower == 60 && it.upper == 60
+                val has60FpsAeRange = fpsRanges.any { range ->
+                    // A normal Camera2 session may advertise a variable range
+                    // such as 30-60. This permits up to 60 FPS; the HAL can still
+                    // lower cadence in dim scenes to preserve exposure.
+                    range.lower <= 60 && range.upper >= 60
                 }
                 // 60 FPS is enabled only for PRIVATE/SurfaceTexture outputs,
                 // because that is the actual source surface used by SteadyCam's
