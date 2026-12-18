@@ -15,6 +15,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -233,14 +234,17 @@ class CameraEngine(
         }
         preview = newPreview
 
-        val captureBuilder =
+        // ImageCapture is not needed while recording video. Keeping the
+        // still-capture stream bound can restrict the camera's available
+        // repeating frame rate on some devices. Bind it only in PHOTO mode.
+        val capture = if (settings.captureMode == CaptureMode.PHOTO) {
             ImageCapture.Builder()
-                .setCaptureMode(
-                    ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                )
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
-
-        val capture = captureBuilder.build()
+                .build()
+        } else {
+            null
+        }
         imageCapture = capture
 
         val analysisRes = Size(640, 480)
@@ -272,12 +276,16 @@ class CameraEngine(
 
         provider.unbindAll()
 
+        val activeUseCases = mutableListOf<UseCase>(
+            newPreview,
+            imageAnalysis
+        )
+        capture?.let { activeUseCases.add(it) }
+
         val camera = provider.bindToLifecycle(
             lifecycleOwner,
             selector,
-            newPreview,
-            capture,
-            imageAnalysis
+            *activeUseCases.toTypedArray()
         )
 
         boundCamera = camera
