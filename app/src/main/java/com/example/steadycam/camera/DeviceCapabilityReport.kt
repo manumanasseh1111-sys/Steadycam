@@ -63,7 +63,11 @@ data class EncoderCapabilityReport(
     val hevcSupports1080p60: Boolean = false,
     val hevcSupports4k30: Boolean = false,
     val avcSupports720p60: Boolean = false,
-    val hevcSupports720p60: Boolean = false
+    val hevcSupports720p60: Boolean = false,
+    val avcHardwareAccelerated: Boolean = false,
+    val hevcHardwareAccelerated: Boolean = false,
+    val avc4k60EncoderName: String? = null,
+    val hevc4k60EncoderName: String? = null
 )
 
 data class SensorCapabilityReport(
