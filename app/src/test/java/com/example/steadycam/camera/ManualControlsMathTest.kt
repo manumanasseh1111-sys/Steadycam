@@ -7,6 +7,23 @@ import org.junit.Test
 class ManualControlsMathTest {
 
     @Test
+    fun zoomPresetLabelsPreserveOpticalFactors() {
+        assertEquals(0.6f, CameraZoomPresets.opticalFactorFromLabel("0.6x Ultra-Wide (1)"), 0f)
+        assertEquals(1f, CameraZoomPresets.opticalFactorFromLabel("1x Wide (0)"), 0f)
+        assertEquals(2f, CameraZoomPresets.opticalFactorFromLabel("2.0x Tele (2)"), 0f)
+        assertEquals(1f, CameraZoomPresets.opticalFactorFromLabel("Rear (3)"), 0f)
+    }
+
+    @Test
+    fun zoomPresetSelectionUsesExpectedSteps() {
+        assertEquals(0, CameraZoomPresets.nearestIndex(0.6f))
+        assertEquals(1, CameraZoomPresets.nearestIndex(1.0f))
+        assertEquals(2, CameraZoomPresets.nearestIndex(1.5f))
+        assertEquals(3, CameraZoomPresets.nearestIndex(2.0f))
+        assertEquals(4, CameraZoomPresets.nearestIndex(2.5f))
+    }
+
+    @Test
     fun shutterFormattingProducesCinematicFractions() {
         assertEquals("1/48", ManualControlsEngine.formatShutterSpeed(1_000_000_000L / 48L))
         assertEquals("1/1000", ManualControlsEngine.formatShutterSpeed(1_000_000_000L / 1000L))
