@@ -238,48 +238,65 @@ class CameraEngine(
         // still-capture stream bound can restrict the camera's available
         // repeating frame rate on some devices. Bind it only in PHOTO mode.
         val capture = if (settings.captureMode == CaptureMode.PHOTO) {
-            ImageCapture.Builder()
+            val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
-                .build()
+
+            resolvePhotoCaptureSize(lens, settings)?.let { photoSize ->
+                val photoSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            photoSize,
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+                captureBuilder.setResolutionSelector(photoSelector)
+            }
+            captureBuilder.build()
         } else {
             null
         }
         imageCapture = capture
 
-        val analysisRes = Size(640, 480)
-
-        val analysisSelector =
-            ResolutionSelector.Builder()
-                .setResolutionStrategy(
-                    ResolutionStrategy(
-                        analysisRes,
-                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+        // Avoid binding extra analysis streams in high-frame-rate video and
+        // full-resolution photo modes. These streams compete with the main
+        // camera output for sensor/ISP bandwidth on some devices.
+        val highFrameRateVideo =
+            settings.captureMode == CaptureMode.VIDEO && settings.targetFps >= 60
+        val fullResolutionPhoto =
+            settings.captureMode == CaptureMode.PHOTO &&
+                settings.photoResolution == com.example.steadycam.core.PhotoResolutionOption.MP_48
+        val needsAnalysis =
+            settings.aiTrackingEnabled || settings.aiAutoExposureAssist || settings.showHistogram
+        val imageAnalysis = if (needsAnalysis && !highFrameRateVideo && !fullResolutionPhoto) {
+            val analysisRes = Size(640, 480)
+            val analysisSelector =
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            analysisRes,
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
                     )
-                )
-                .build()
+                    .build()
 
-        val imageAnalysis =
             ImageAnalysis.Builder()
                 .setResolutionSelector(analysisSelector)
-                .setBackpressureStrategy(
-                    ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-                )
-                .setOutputImageFormat(
-                    ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888
-                )
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
-
-        analyzer?.let {
-            imageAnalysis.setAnalyzer(analysisExecutor, it)
+                .also { analysis ->
+                    analyzer?.let { analysis.setAnalyzer(analysisExecutor, it) }
+                }
+        } else {
+            null
         }
 
         provider.unbindAll()
 
-        val activeUseCases = mutableListOf<UseCase>(
-            newPreview,
-            imageAnalysis
-        )
+        val activeUseCases = mutableListOf<UseCase>(newPreview)
+        imageAnalysis?.let { activeUseCases.add(it) }
         capture?.let { activeUseCases.add(it) }
 
         val camera = provider.bindToLifecycle(
@@ -503,6 +520,37 @@ class CameraEngine(
                 )
             }
             ?: Size(1920, 1080)
+    }
+
+    fun resolvePhotoCaptureSize(
+        lens: CameraLensInfo?,
+        settings: CameraSettingsState
+    ): Size? {
+        val sizes = lens?.supportedPhotoSizes.orEmpty()
+        if (sizes.isEmpty()) return null
+
+        val byArea = sizes.sortedBy { it.width.toLong() * it.height.toLong() }
+        val largest = byArea.last()
+        val largestArea = largest.width.toLong() * largest.height.toLong()
+
+        if (
+            settings.photoResolution == com.example.steadycam.core.PhotoResolutionOption.MP_48 &&
+            largestArea >= 40_000_000L
+        ) {
+            return largest
+        }
+
+        val twelveMegapixelCandidates = byArea.filter {
+            val area = it.width.toLong() * it.height
+            area in 9_000_000L..16_000_000L
+        }
+        return twelveMegapixelCandidates.minByOrNull {
+            kotlin.math.abs(it.width.toLong() * it.height -
+                com.example.steadycam.core.PhotoResolutionOption.MP_12.targetMegapixels)
+        } ?: byArea.minByOrNull {
+            kotlin.math.abs(it.width.toLong() * it.height -
+                com.example.steadycam.core.PhotoResolutionOption.MP_12.targetMegapixels)
+        }
     }
 
     private fun buildSelectorForCameraId(
