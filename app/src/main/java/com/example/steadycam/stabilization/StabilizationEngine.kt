@@ -82,7 +82,7 @@ class StabilizationEngine(
         cameraRollSign: Float = 1f
     ) {
         val activeMode = mode
-        if (!gyroProcessor.hasGyroscope) {
+        if (!gyroProcessor.hasGyroscope && !gyroProcessor.hasHorizonOrientation) {
             setIdentity(outMatrix3)
             currentCropPercent = 0
             return
