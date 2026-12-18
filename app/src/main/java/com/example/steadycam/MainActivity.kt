@@ -622,6 +622,9 @@ class MainActivity : AppCompatActivity() {
             }
             binding.stabModesRow.addView(chip)
         }
+        // Refresh sensor/lens availability text as well as the selected chip.
+        // This matters after the camera capability scan or a front/rear lens switch.
+        renderSettingsUi(settingsManager.state.value)
     }
 
     /**
