@@ -308,9 +308,22 @@ class CameraEngine(
         val reportLenses = _capabilityReport.value?.lenses.orEmpty()
         val requestedWideFactor = requestedLogicalZoomRatio
             ?.takeIf { it.isFinite() && it in 0.1f..0.8f }
+        // An explicit 1x-2.5x request must stay on the selected main-camera
+        // route even if this OEM reports a bad intrinsic optical factor for
+        // that camera ID. OIS is the main-rear signal when no ratio is passed.
+        val isExplicitNormalZoom = requestedLogicalZoomRatio
+            ?.let { it.isFinite() && it >= 0.8f } == true
         val preferredFactor = requestedWideFactor
-            ?: CameraZoomPresets.opticalFactor(preferred)
-        val needsUltraWide = preferredFactor <= 0.8f
+            ?: if (isExplicitNormalZoom || preferred.supportsOis) {
+                1.0f
+            } else {
+                CameraZoomPresets.opticalFactor(preferred)
+            }
+        val needsUltraWide = CameraZoomPresets.isUltraWideRouteRequest(
+            requestedLogicalZoomRatio,
+            preferredFactor,
+            preferred.supportsOis
+        )
         val candidates = if (needsUltraWide) {
             reportLenses.filter {
                 !it.isFront && CameraZoomPresets.opticalFactor(it) <= 0.8f
