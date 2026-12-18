@@ -191,10 +191,10 @@ object CinematicShaders {
             }
 
             void main() {
-                // Horizon Lock and EIS can expose pixels outside the rotated
-                // source rectangle. Fill those areas from the unwarped frame
-                // instead of forcing a larger digital crop. The sharp foreground
-                // remains at native scale; only the uncovered background is soft.
+                // Stabilization can expose pixels outside the sharp foreground.
+                // Fill only those areas with a blurred source frame. In Horizon
+                // Lock, the vertex shader rotates this background with the same
+                // horizon correction while scaling only the blurred fill layer.
                 vec2 edgeDistance = min(vTexCoord, vec2(1.0) - vTexCoord);
                 float signedInsideDistance = min(edgeDistance.x, edgeDistance.y);
                 // Fully preserve valid source pixels at the frame boundary. Blend to
