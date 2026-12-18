@@ -9,7 +9,7 @@ SteadyCam Pro's GLES 3.0 fragment shader includes a port of the **sharpen-only, 
 - Copyright: Copyright (c) 2017-2020 Advanced Micro Devices, Inc.
 - License: MIT. The complete license text follows.
 
-Copyright (c) 2020 Advanced Micro Devices, Inc. All rights reserved.
+Copyright (c) 2017-2020 Advanced Micro Devices, Inc. All rights reserved.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
