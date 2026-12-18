@@ -333,6 +333,28 @@ class MainActivity : AppCompatActivity() {
         binding.btnResFpsPill.setOnClickListener { openSettingsDialog() }
         binding.btnStabPill.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
 
+        // Reference-inspired quick controls reuse the existing camera settings and engines.
+        binding.btnQuickLock.setOnClickListener { binding.btnAeLock.performClick() }
+        binding.btnQuickLevel.setOnClickListener {
+            binding.switchHorizonUi.isChecked = !binding.switchHorizonUi.isChecked
+        }
+        binding.btnQuickAi.setOnClickListener {
+            binding.switchAiTracking.isChecked = !binding.switchAiTracking.isChecked
+        }
+
+        binding.btnZoom25x.setOnClickListener { applyZoomPreset(4) }
+        binding.btnZoom2x.setOnClickListener { applyZoomPreset(3) }
+        binding.btnZoom15x.setOnClickListener { applyZoomPreset(2) }
+        binding.btnZoom1x.setOnClickListener { applyZoomPreset(1) }
+
+        binding.btnWheelPhoto.setOnClickListener { binding.btnModePhoto.performClick() }
+        binding.btnWheelGallery.setOnClickListener { binding.btnGallery.performClick() }
+        binding.btnWheelVideo.setOnClickListener { binding.btnModeVideo.performClick() }
+        binding.btnWheelGrid.setOnClickListener {
+            binding.switchGrid.isChecked = !binding.switchGrid.isChecked
+        }
+        binding.btnWheelSettings.setOnClickListener { openSettingsDialog() }
+
         binding.btnGallery.setOnClickListener {
             startActivity(Intent(this, GalleryActivity::class.java))
         }
@@ -908,15 +930,14 @@ class MainActivity : AppCompatActivity() {
         val longSide = maxOf(resolvedSize.width, resolvedSize.height)
         val shortSide = minOf(resolvedSize.width, resolvedSize.height)
         val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
-        val codecTag = if (s.useHevc) "HEVC" else "AVC"
-        binding.btnResFpsPill.text = "$resShort • ${s.targetFps} • $codecTag"
+        binding.btnResFpsPill.text = "$resShort\\n${s.targetFps} FPS"
 
         binding.btnStabPill.text = when (s.stabilizationMode) {
-            StabilizationMode.OFF -> "STAB OFF"
-            StabilizationMode.HARDWARE_ONLY -> "OIS/EIS"
-            StabilizationMode.GYRO_CINEMATIC -> "GYRO EIS"
-            StabilizationMode.HORIZON_LEVEL -> "LVL ±45°"
-            StabilizationMode.HORIZON_LOCK -> "LOCK 360°"
+            StabilizationMode.OFF -> "OFF"
+            StabilizationMode.HARDWARE_ONLY -> "OIS"
+            StabilizationMode.GYRO_CINEMATIC -> "GYRO"
+            StabilizationMode.HORIZON_LEVEL -> "LEVEL"
+            StabilizationMode.HORIZON_LOCK -> "360°"
         }
 
         binding.devPerfCard.visibility = if (s.showDevPerfHud) View.VISIBLE else View.GONE
@@ -924,6 +945,9 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.getColor(this, if (s.showDevPerfHud) R.color.sc_cyan else R.color.sc_text_secondary)
         )
         binding.histogramView.visibility = if (s.showHistogram) View.VISIBLE else View.GONE
+        binding.btnQuickLevel.isSelected = s.showHorizonIndicator
+        binding.btnQuickAi.isSelected = s.aiTrackingEnabled
+        binding.btnWheelGrid.isSelected = s.showGrid
         binding.horizonLevelView.showGrid = s.showGrid
         binding.horizonLevelView.showHorizon = s.showHorizonIndicator
         binding.switchGrid.isChecked = s.showGrid
@@ -979,7 +1003,17 @@ class MainActivity : AppCompatActivity() {
         binding.tvTelemetryStrip.text =
             "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
-        binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
+        binding.tvZoomReadout.text = String.format("%.1f×", m.zoomRatio)
+        val selectedZoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
+        binding.btnZoom1x.isSelected = selectedZoomIndex == 1
+        binding.btnZoom15x.isSelected = selectedZoomIndex == 2
+        binding.btnZoom2x.isSelected = selectedZoomIndex == 3
+        binding.btnZoom25x.isSelected = selectedZoomIndex == 4
+        binding.btnZoom1x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 1) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnZoom15x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 2) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnZoom2x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 3) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnZoom25x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 4) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnQuickLock.isSelected = m.aeLocked
         val activeOpticalFactor = CameraZoomPresets.opticalFactor(lens)
         val ultraWideSelected = lens != null && !lens.isFront &&
             (activeOpticalFactor <= 0.75f || m.zoomRatio <= 0.66f) &&
@@ -1098,6 +1132,7 @@ class MainActivity : AppCompatActivity() {
         binding.panelManual.visibility = if (manualSelected) View.VISIBLE else View.GONE
         binding.panelLut.visibility = if (lutSelected) View.VISIBLE else View.GONE
         binding.panelStabAi.visibility = if (stabSelected) View.VISIBLE else View.GONE
+        binding.quickWheel.visibility = if (activePanel == ActivePanel.NONE) View.VISIBLE else View.GONE
 
         binding.tabPro.isSelected = manualSelected
         binding.tabLut.isSelected = lutSelected
