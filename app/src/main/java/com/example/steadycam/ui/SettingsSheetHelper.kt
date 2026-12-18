@@ -3,6 +3,7 @@ package com.example.steadycam.ui
 import android.app.AlertDialog
 import android.content.Context
 import android.util.Size
+import android.util.Range
 import android.view.LayoutInflater
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -32,6 +33,7 @@ object SettingsSheetHelper {
         activeLens: CameraLensInfo?,
         report: DeviceCapabilityReport?,
         actualPreviewResolution: Size?,
+        negotiatedFrameRateRange: Range<Int>?,
         maximumResolutionJpegAvailable: Boolean,
         fullSensorRawJpegAvailable: Boolean,
         onRebindRequested: () -> Unit
@@ -220,6 +222,7 @@ object SettingsSheetHelper {
             report,
             activeLens,
             actualPreviewResolution,
+            negotiatedFrameRateRange,
             maximumResolutionJpegAvailable,
             fullSensorRawJpegAvailable
         )
@@ -302,7 +305,17 @@ object SettingsSheetHelper {
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+
+        // Give the ScrollView a bounded viewport on portrait phones; otherwise
+        // AlertDialog can measure the custom view to the full content height and
+        // clip lower controls such as the hardware report and remaining options.
+        val dialogWidth = (context.resources.displayMetrics.widthPixels * 0.94f).toInt()
+        val dialogHeight = (context.resources.displayMetrics.heightPixels * 0.82f).toInt()
+        dialog.setOnShowListener {
+            dialog.window?.setLayout(dialogWidth, dialogHeight)
+        }
+        dialog.show()
     }
 
     private fun resolveRequestedStreamSize(
@@ -332,6 +345,7 @@ object SettingsSheetHelper {
         report: DeviceCapabilityReport?,
         lens: CameraLensInfo?,
         actualPreviewResolution: Size?,
+        negotiatedFrameRateRange: Range<Int>?,
         maximumResolutionJpegAvailable: Boolean,
         fullSensorRawJpegAvailable: Boolean
     ): String {
@@ -343,6 +357,7 @@ object SettingsSheetHelper {
             appendLine("Encoders: AVC 4K30=${report.encoder.avcSupports4k30}, 4K60=${report.encoder.avcSupports4k60}, 1080p60=${report.encoder.avcSupports1080p60}, 720p60=${report.encoder.avcSupports720p60}")
             appendLine("          HEVC 4K30=${report.encoder.hevcSupports4k30}, 4K60=${report.encoder.hevcSupports4k60}, 1080p60=${report.encoder.hevcSupports1080p60}, 720p60=${report.encoder.hevcSupports720p60}")
             appendLine("Negotiated CameraX preview stream=${actualPreviewResolution?.let { "${it.width}x${it.height}" } ?: "not bound"}")
+            appendLine("Selected CameraX session FPS range=${negotiatedFrameRateRange?.let { "${it.lower}-${it.upper}" } ?: "unknown"}")
             if (lens != null) {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
