@@ -63,6 +63,19 @@ class CameraCapabilitiesDetector(private val context: Context) {
         val rearPrimaryEntry = ids.firstNotNullOfOrNull { id ->
             runCatching {
                 val chars = manager.getCameraCharacteristics(id)
+                val capabilities =
+                    chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+                val isLogicalRear = chars.get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    capabilities.contains(
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+                    )
+                if (isLogicalRear) id to chars else null
+            }.getOrNull()
+        } ?: ids.firstNotNullOfOrNull { id ->
+            runCatching {
+                val chars = manager.getCameraCharacteristics(id)
                 if (chars.get(CameraCharacteristics.LENS_FACING) ==
                     CameraCharacteristics.LENS_FACING_BACK
                 ) id to chars else null
