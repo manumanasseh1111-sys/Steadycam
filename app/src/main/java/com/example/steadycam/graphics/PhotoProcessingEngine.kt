@@ -154,13 +154,6 @@ class PhotoProcessingEngine {
             GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(program, "uTexMatrix"), 1, false, identity4, 0)
             GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(program, "uStabMatrix"), 1, false, identity3, 0)
             GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uAspectScale"), 1f, 1f)
-            // Photo processing has no horizon transform; explicitly disable
-            // the preview-only blurred corner extension.
-            GLES30.glUniform1f(
-                GLES30.glGetUniformLocation(program, "uHorizonLockBackgroundScale"),
-                1f
-            )
-
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uSourceTex"), 0)
