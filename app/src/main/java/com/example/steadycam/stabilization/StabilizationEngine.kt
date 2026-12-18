@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.exp
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -372,6 +373,26 @@ class StabilizationEngine(
         // Horizon Lock uses native 1.0x framing. Its shader edge-fill path, not
         // a diagonal safety crop, handles the corners exposed by a full rotation.
         const val HORIZON_LOCK_NATIVE_SCALE = 1f
+
+        /**
+         * Returns the background-only scale needed to keep a blurred copy of
+         * the same rotating frame available behind the native-scale foreground
+         * at every 360-degree angle. This scale never touches the sharp image.
+         */
+        fun computeHorizonLockBackgroundScale(aspectRatio: Float): Float {
+            val aspect = aspectRatio.coerceIn(0.25f, 4f)
+            val aspectScaleX = if (aspect >= 1f) aspect else 1f
+            val aspectScaleY = if (aspect >= 1f) 1f else 1f / aspect
+            val requiredX = sqrt(
+                1f + (aspectScaleY / aspectScaleX) * (aspectScaleY / aspectScaleX)
+            )
+            val requiredY = sqrt(
+                1f + (aspectScaleX / aspectScaleY) * (aspectScaleX / aspectScaleY)
+            )
+            // A small margin prevents sub-pixel gaps from floating-point and
+            // bilinear sampling at the exact diagonal boundary.
+            return max(requiredX, requiredY) + 0.01f
+        }
 
         /**
          * Circular low-pass for horizon roll. The shortest angular path is used
