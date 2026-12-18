@@ -304,26 +304,17 @@ class StabilizationEngine(
             else -> 0f
         }
 
-        // Horizon Lock must keep one coherent camera image across the full
-        // 360-degree roll range. A 1.0 scale exposes uncovered corners, which
-        // the shader fills with the unrotated background frame and makes the
-        // preview look split into stationary and rotating halves. Use the
-        // minimum fixed diagonal-safe crop for all roll angles instead.
-        // Horizon Lock has no translational EIS, so its extra shift allowance is 0.
-        // Other EIS modes retain per-frame edge-safe crop compensation.
-        val scale = if (activeMode == StabilizationMode.HORIZON_LOCK) {
-            computeCropScaleForFullHorizonLock(
-                maxShiftUv = 0f,
-                aspectRatio = aspectRatio
-            )
-        } else {
-            computeCropScaleForTransform(
-                rotationRad = corrRollRad,
-                shiftX = tx,
-                shiftY = ty,
-                aspectRatio = aspectRatio
-            )
-        }
+        // Horizon Lock must keep one coherent camera image through a full
+        // 360-degree roll. Scale only as much as the current angle requires:
+        // this prevents uncovered corners without applying the worst-case
+        // diagonal crop even when the phone is perfectly level.
+        // Horizon modes are roll-only, so translational shift remains zero.
+        val scale = computeCropScaleForTransform(
+            rotationRad = corrRollRad,
+            shiftX = tx,
+            shiftY = ty,
+            aspectRatio = aspectRatio
+        )
         currentCropPercent = (((scale - 1f) / scale) * 100f).toInt().coerceIn(0, 65)
 
         val invScale = 1f / scale
