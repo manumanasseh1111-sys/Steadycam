@@ -80,6 +80,8 @@ class PhotoCaptureEngine(
 
                     ioScope.launch(Dispatchers.Default) {
                         var workBitmap: Bitmap? = null
+                        var aiSubjectMask: Bitmap? = null
+                        var aiEnhanceAmount = 0f
                         try {
                             val timestamp = System.currentTimeMillis()
                             val needsColorGrade = activeLut != null || !colorParams.isIdentity()
@@ -133,6 +135,8 @@ class PhotoCaptureEngine(
                                         sourceBitmap,
                                         colorParams
                                     )
+                                    aiSubjectMask = analysis.subjectMask
+                                    aiEnhanceAmount = analysis.aiEnhanceAmount
                                     analysis.adjustedParams
                                 } else {
                                     colorParams
@@ -141,7 +145,9 @@ class PhotoCaptureEngine(
                                 val processedBitmap = photoProcessingEngine.processBitmap(
                                     source = sourceBitmap,
                                     lut = activeLut,
-                                    params = enhancedParams
+                                    params = enhancedParams,
+                                    subjectMaskBitmap = aiSubjectMask,
+                                    aiEnhanceAmount = aiEnhanceAmount
                                 )
 
                                 val tag = buildString {
@@ -159,6 +165,8 @@ class PhotoCaptureEngine(
                                     lutTitle = activeLut?.title ?: if (aiEnhanceEnabled) "AI Enhanced" else "Graded"
                                 )
                                 if (processedBitmap !== sourceBitmap) processedBitmap.recycle()
+                                aiSubjectMask?.recycle()
+                                aiSubjectMask = null
                             }
 
                             workBitmap?.recycle()
@@ -177,6 +185,8 @@ class PhotoCaptureEngine(
                                 )
                             )
                         } catch (t: Throwable) {
+                            aiSubjectMask?.recycle()
+                            aiSubjectMask = null
                             workBitmap?.recycle()
                             Log.e(TAG, "Photo processing failed", t)
                             onComplete(Result.failure(t))
