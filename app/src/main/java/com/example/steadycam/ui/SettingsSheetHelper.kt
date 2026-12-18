@@ -169,7 +169,9 @@ object SettingsSheetHelper {
                             performanceProfile = newPerf
                         )
                     }
-                    if (needsPhotoRebind) onRebindRequested()
+                    if (needsPhotoRebind && current.captureMode == CaptureMode.PHOTO) {
+                        onRebindRequested()
+                    }
                 } else {
                 val requestedRes = when (rgRes.checkedRadioButtonId) {
                     R.id.rb4k -> VideoResolutionOption.UHD_4K
@@ -259,6 +261,7 @@ object SettingsSheetHelper {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
+                appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
                 appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
                 appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
