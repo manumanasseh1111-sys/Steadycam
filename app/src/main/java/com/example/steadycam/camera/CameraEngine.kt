@@ -99,25 +99,20 @@ class CameraEngine(
     private var rebindAttempts = 0
 
     @Volatile
-    private var fullSensorRawJpegAvailable = false
+    private var maximumResolutionJpegAvailable = false
 
-    @Volatile
-    private var fullSensorRawJpegCaptureEnabled = false
+    fun isMaximumResolutionJpegAvailable(): Boolean = maximumResolutionJpegAvailable
 
-    fun isFullSensorRawJpegAvailable(): Boolean = fullSensorRawJpegAvailable
-
-    fun isFullSensorRawJpegCaptureEnabled(): Boolean = fullSensorRawJpegCaptureEnabled
-
-    fun usesFullSensorRawJpeg(lens: CameraLensInfo?, settings: CameraSettingsState): Boolean {
+    fun usesMaximumResolutionJpeg(
+        lens: CameraLensInfo?,
+        settings: CameraSettingsState
+    ): Boolean {
         val activeLens = lens ?: return false
-        if (settings.captureMode != CaptureMode.PHOTO ||
+        if (
+            settings.captureMode != CaptureMode.PHOTO ||
             settings.photoResolution != com.example.steadycam.core.PhotoResolutionOption.MP_48
         ) return false
-        if (
-            activeLens.isFront ||
-            !activeLens.supportsRawCapture ||
-            !activeLens.supportsUltraHighResolutionSensor
-        ) return false
+        if (activeLens.isFront || !activeLens.supportsUltraHighResolutionSensor) return false
         return activeLens.maximumResolutionPhotoSizes.any {
             it.width.toLong() * it.height >= 40_000_000L
         }
@@ -280,29 +275,26 @@ class CameraEngine(
         }
         preview = newPreview
 
-        // Some devices expose full sensor resolution only through the separate
-        // maximum-resolution pixel mode and CameraX's paired RAW+JPEG output.
-        // Confirm CameraX advertises RAW+JPEG for this exact camera before binding it.
+        // CameraX 1.8 adds a native maximum-resolution still-capture path.
+        // It can save a full-resolution JPEG without requiring RAW+JPEG support.
+        // Check both the Camera2 maximum-resolution JPEG sizes and CameraX's
+        // capability for this exact selected camera before binding it.
         val hasMaximumResolution48 = !lens.isFront &&
-            lens.supportsRawCapture &&
             lens.supportsUltraHighResolutionSensor &&
             lens.maximumResolutionPhotoSizes.any {
                 it.width.toLong() * it.height >= 40_000_000L
             }
-        val cameraXSupportsRawJpeg = if (hasMaximumResolution48) {
+        maximumResolutionJpegAvailable = if (hasMaximumResolution48) {
             runCatching {
                 val info = provider.getCameraInfo(selector)
                 ImageCapture.getImageCaptureCapabilities(info)
-                    .supportedOutputFormats
-                    .contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+                    .isUltraHighResolutionSensorSupported
             }.getOrDefault(false)
         } else {
             false
         }
-        fullSensorRawJpegAvailable = hasMaximumResolution48 && cameraXSupportsRawJpeg
-        val useFullSensorRawJpeg =
-            usesFullSensorRawJpeg(lens, settings) && fullSensorRawJpegAvailable
-        fullSensorRawJpegCaptureEnabled = useFullSensorRawJpeg
+        val useMaximumResolutionJpeg =
+            usesMaximumResolutionJpeg(lens, settings) && maximumResolutionJpegAvailable
 
         // ImageCapture is not needed while recording video. Keeping the
         // still-capture stream bound can restrict the camera's available
@@ -313,24 +305,22 @@ class CameraEngine(
                 .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
                 .setJpegQuality(100)
 
-            if (useFullSensorRawJpeg) {
-                captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
-            }
-            camera2Controller.configureImageCaptureQuality(
-                builder = captureBuilder,
-                lens = lens,
-                maximumResolutionMode = useFullSensorRawJpeg
-            )
-
-            if (useFullSensorRawJpeg) {
+            if (useMaximumResolutionJpeg) {
+                // CameraX configures the maximum-resolution sensor pixel mode
+                // and selects JPEG streams from the Camera2 maximum-resolution map.
+                captureBuilder.setUltraHighResolutionSensorEnabled(true)
                 captureBuilder.setResolutionSelector(
                     ResolutionSelector.Builder()
-                        .setAllowedResolutionMode(
-                            ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
-                        )
                         .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                         .build()
                 )
+            }
+            camera2Controller.configureImageCaptureQuality(
+                builder = captureBuilder,
+                lens = lens
+            )
+
+            if (!useMaximumResolutionJpeg) {
             } else {
                 resolvePhotoCaptureSize(lens, settings)?.let { photoSize ->
                     val photoSelector = ResolutionSelector.Builder()
@@ -355,7 +345,6 @@ class CameraEngine(
             }
             captureBuilder.build()
         } else {
-            fullSensorRawJpegCaptureEnabled = false
             null
         }
         imageCapture = capture
