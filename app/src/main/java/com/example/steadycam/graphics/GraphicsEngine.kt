@@ -69,7 +69,12 @@ class GraphicsEngine(
     private var surfaceTexture: SurfaceTexture? = null
     private var cameraSurface: Surface? = null
 
+    @Volatile
     private var activeCameraSize = Size(1920, 1080)
+
+    // Reject late transformation callbacks from a previous camera/lens request.
+    @Volatile
+    private var surfaceRequestGeneration = 0L
 
     // CameraX may attach extra crop/rotation/mirror metadata beyond the
     // SurfaceTexture producer matrix. Keep that transform separate so the
@@ -437,6 +442,10 @@ class GraphicsEngine(
             return
         }
 
+        val requestGeneration = synchronized(this) {
+            surfaceRequestGeneration += 1L
+            surfaceRequestGeneration
+        }
         val size = request.resolution
         activeCameraSize = size
         activeCameraCropSize = size
@@ -478,6 +487,11 @@ class GraphicsEngine(
             request.setTransformationInfoListener(
                 ContextCompat.getMainExecutor(context)
             ) { info ->
+                if (requestGeneration != surfaceRequestGeneration) {
+                    Log.d(TAG, "Ignoring stale CameraX transformation info for request $requestGeneration")
+                    return@setTransformationInfoListener
+                }
+
                 val rotationDegrees = ((info.rotationDegrees % 360) + 360) % 360
                 val cropRect = android.graphics.Rect(info.cropRect)
                 val cropWidth = cropRect.width().coerceAtLeast(1)
