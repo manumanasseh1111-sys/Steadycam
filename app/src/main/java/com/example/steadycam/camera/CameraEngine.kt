@@ -638,7 +638,8 @@ class CameraEngine(
             lens = lens,
             targetFps = settings.targetFps,
             stabilizationMode = settings.stabilizationMode,
-            captureMode = settings.captureMode
+            captureMode = settings.captureMode,
+            nativeDirectVideoCapture = direct60RecorderCandidate
         )
 
         // FIX: attach the surface provider and keep a reference to the Preview.
