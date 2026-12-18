@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/steadycam-capability-honesty
+      - fix/steadycam-device-test-round2
   pull_request:
     branches:
       - main
