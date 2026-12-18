@@ -140,7 +140,7 @@ class MediaGalleryManager(private val context: Context) {
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
             resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
             }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -153,7 +153,7 @@ class MediaGalleryManager(private val context: Context) {
             ).apply { mkdirs() }
             val file = File(dir, displayName)
             FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
             }
             MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
             return Uri.fromFile(file)
