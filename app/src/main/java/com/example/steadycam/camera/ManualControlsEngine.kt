@@ -73,20 +73,29 @@ object CameraZoomPresets {
         val rear = lenses.filterNot { it.isFront }
         val standaloneRear = rear.filter { it.physicalCameraId == null }
         val candidates = standaloneRear.ifEmpty { rear }
-        return candidates.maxWithOrNull(
-            compareBy<CameraLensInfo> { it.supportsOis }
-                .thenBy { lens ->
-                    maxOf(
-                        lens.maximumResolutionPhotoSizes.maxOfOrNull {
-                            it.width.toLong() * it.height.toLong()
-                        } ?: 0L,
-                        lens.supportedPhotoSizes.maxOfOrNull {
-                            it.width.toLong() * it.height.toLong()
-                        } ?: 0L
-                    )
-                }
-                .thenBy { it.supportsUltraHighResolutionSensor }
+        fun maximumPhotoPixels(lens: CameraLensInfo): Long = maxOf(
+            lens.maximumResolutionPhotoSizes.maxOfOrNull {
+                it.width.toLong() * it.height.toLong()
+            } ?: 0L,
+            lens.supportedPhotoSizes.maxOfOrNull {
+                it.width.toLong() * it.height.toLong()
+            } ?: 0L
         )
+        return candidates.maxWithOrNull(Comparator { first, second ->
+            val priority = compareMainRearLensPriority(
+                first.supportsOis,
+                maximumPhotoPixels(first),
+                second.supportsOis,
+                maximumPhotoPixels(second)
+            )
+            if (priority != 0) {
+                priority
+            } else {
+                first.supportsUltraHighResolutionSensor.compareTo(
+                    second.supportsUltraHighResolutionSensor
+                )
+            }
+        })
     }
 
     fun compareMainRearLensPriority(
