@@ -33,6 +33,7 @@ import com.example.steadycam.ai.SubjectTrackingEngine
 import com.example.steadycam.camera.Camera2Controller
 import com.example.steadycam.camera.CameraCapabilitiesDetector
 import com.example.steadycam.camera.CameraEngine
+import com.example.steadycam.camera.CameraZoomPresets
 import com.example.steadycam.camera.CameraLensInfo
 import com.example.steadycam.camera.ManualControlsEngine
 import com.example.steadycam.camera.PhotoCaptureEngine
@@ -63,6 +64,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -213,6 +215,7 @@ class MainActivity : AppCompatActivity() {
             beforeAfterSplit = initSettings.beforeAfterSplit
         )
         graphicsEngine.setColorGradeParams(colorGradeParams)
+        graphicsEngine.setLiveEnhancementEnabled(initSettings.liveVideoEnhancementEnabled)
     }
 
     private fun setupUiListeners() {
@@ -228,6 +231,10 @@ class MainActivity : AppCompatActivity() {
             val currentZoom = manualControlsEngine.state.value.zoomRatio
             cameraEngine.setZoomRatio(currentZoom * scaleFactor)
         }
+
+        binding.seekZoomPreset.setOnSeekBarChangeListener(simpleSeekListener { progress, fromUser ->
+            if (fromUser) applyZoomPreset(progress)
+        })
 
         binding.glCameraView.onCompareSplitDragged = { split ->
             colorGradeParams = colorGradeParams.copy(beforeAfterSplit = split)
@@ -490,6 +497,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.switchAiEnhance.setOnCheckedChangeListener { _, checked ->
             settingsManager.update { it.copy(aiPhotoEnhanceEnabled = checked) }
+        }
+
+        binding.switchLiveEnhance.setOnCheckedChangeListener { _, checked ->
+            graphicsEngine.setLiveEnhancementEnabled(checked)
+            settingsManager.update { it.copy(liveVideoEnhancementEnabled = checked) }
         }
 
         binding.switchAiAeAssist.setOnCheckedChangeListener { _, checked ->
@@ -782,6 +794,8 @@ class MainActivity : AppCompatActivity() {
         binding.switchHistogram.isChecked = s.showHistogram
         binding.switchAiTracking.isChecked = s.aiTrackingEnabled
         binding.switchAiEnhance.isChecked = s.aiPhotoEnhanceEnabled
+        binding.switchLiveEnhance.isChecked = s.liveVideoEnhancementEnabled
+        graphicsEngine.setLiveEnhancementEnabled(s.liveVideoEnhancementEnabled)
         binding.switchAiAeAssist.isChecked = s.aiAutoExposureAssist
         aiEngine.exposureAssistEnabled = s.aiAutoExposureAssist
         aiEngine.histogramEnabled = s.showHistogram
@@ -803,7 +817,7 @@ class MainActivity : AppCompatActivity() {
             append("\nSensors: ${stabilizationSensorSummary()}")
             if (unavailableReason != null) append("\nUnavailable: $unavailableReason")
             if (s.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
-                append("\nKeeps the sharp foreground at native 1.0x with no digital crop. A co-rotating blurred background fills corners exposed during 360° rotation.")
+                append("\nUses one native 1.0x image. Only unavailable outer corners are mirror-extended from that same frame; no second frame or digital zoom is added.")
             }
         }
         performanceManager.setProfile(s.performanceProfile)
@@ -829,6 +843,8 @@ class MainActivity : AppCompatActivity() {
             "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
+        val zoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
+        if (binding.seekZoomPreset.progress != zoomIndex) binding.seekZoomPreset.progress = zoomIndex
         binding.btnAeModeToggle.text = if (m.isAutoExposure) "AE: AUTO" else "AE: MANUAL"
         binding.btnAeLock.text = if (m.aeLocked) "AE LOCKED" else "AE LOCK"
         binding.btnAeLock.setTextColor(
@@ -1132,6 +1148,54 @@ class MainActivity : AppCompatActivity() {
         buildLensButtons()
         updateActiveLensMeta()
         refreshGalleryThumbnail()
+    }
+
+    private fun applyZoomPreset(index: Int) {
+        val requested = CameraZoomPresets.presetAt(index)
+        val currentLens = cameraEngine.getActiveLens() ?: return
+        val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
+        val targetLens = if (currentLens.isFront) {
+            currentLens
+        } else {
+            CameraZoomPresets.bestLensForPreset(lenses, requested)
+        }
+        val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+
+        // Optical lens changes require a camera-session rebind, so only allow
+        // those between clips. Digital zoom remains available during recording.
+        if (isRecording && targetLens != null && targetLens.cameraId != currentLens.cameraId) {
+            val applied = cameraEngine.setZoomRatio(requested)
+            if (abs(applied - requested) > 0.04f) {
+                Toast.makeText(
+                    this,
+                    "This zoom needs a lens switch. Stop recording to use that camera.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        if (!currentLens.isFront && targetLens != null && targetLens.cameraId != currentLens.cameraId) {
+            cameraEngine.selectLens(
+                targetLens.cameraId,
+                this,
+                settingsManager.state.value,
+                requested
+            )
+            buildLensButtons()
+            updateActiveLensMeta()
+            rebuildStabModeButtons()
+        } else {
+            val applied = cameraEngine.setZoomRatio(requested)
+            if (abs(applied - requested) > 0.04f) {
+                val actualText = String.format(java.util.Locale.US, "%.1f", applied)
+                Toast.makeText(
+                    this,
+                    "This lens cannot reach " + requested + "x. Using " + actualText + "x instead.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     private fun buildLensButtons() {
