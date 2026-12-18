@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.os.Build
 import android.util.Range
 import android.util.Rational
@@ -256,55 +257,98 @@ class CameraCapabilitiesDetector(private val context: Context) {
         return result
     }
 
-    private fun detectEncoderCapabilities(): EncoderCapabilityReport {
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-        var avcCap: MediaCodecInfo.VideoCapabilities? = null
-        var hevcCap: MediaCodecInfo.VideoCapabilities? = null
+    private data class HardwareVideoEncoder(
+        val info: MediaCodecInfo,
+        val capabilities: MediaCodecInfo.VideoCapabilities
+    )
 
-        for (info in list) {
-            if (!info.isEncoder) continue
-            if (avcCap == null && info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }) {
-                avcCap = runCatching { info.getCapabilitiesForType("video/avc").videoCapabilities }.getOrNull()
-            }
-            if (hevcCap == null && info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) }) {
-                hevcCap = runCatching { info.getCapabilitiesForType("video/hevc").videoCapabilities }.getOrNull()
-            }
+    private fun isHardwareEncoder(info: MediaCodecInfo): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            info.isHardwareAccelerated
+        } else {
+            val name = info.name.lowercase()
+            !name.startsWith("omx.google.") &&
+                !name.startsWith("c2.android.") &&
+                !name.contains("software")
         }
-
-        val avcMaxW = avcCap?.supportedWidths?.upper ?: 0
-        val avcMaxH = avcCap?.supportedHeights?.upper ?: 0
-        val hevcMaxW = hevcCap?.supportedWidths?.upper ?: 0
-        val hevcMaxH = hevcCap?.supportedHeights?.upper ?: 0
-
-        return EncoderCapabilityReport(
-            avcSupported = avcCap != null,
-            hevcSupported = hevcCap != null,
-            avcMaxSize = if (avcCap != null) Size(avcMaxW, avcMaxH) else null,
-            hevcMaxSize = if (hevcCap != null) Size(hevcMaxW, hevcMaxH) else null,
-            avcMaxBitrateBps = avcCap?.bitrateRange?.upper ?: 0,
-            hevcMaxBitrateBps = hevcCap?.bitrateRange?.upper ?: 0,
-            avcSupports4k30 = supportsSizeAndRate(avcCap, 3840, 2160, 30.0),
-            avcSupports4k60 = supportsSizeAndRate(avcCap, 3840, 2160, 60.0),
-            hevcSupports4k60 = supportsSizeAndRate(hevcCap, 3840, 2160, 60.0),
-            avcSupports1080p60 = supportsSizeAndRate(avcCap, 1920, 1080, 60.0),
-            hevcSupports1080p60 = supportsSizeAndRate(hevcCap, 1920, 1080, 60.0),
-            hevcSupports4k30 = supportsSizeAndRate(hevcCap, 3840, 2160, 30.0),
-            avcSupports720p60 = supportsSizeAndRate(avcCap, 1280, 720, 60.0),
-            hevcSupports720p60 = supportsSizeAndRate(hevcCap, 1280, 720, 60.0)
-        )
     }
 
-    private fun supportsSizeAndRate(
-        capabilities: MediaCodecInfo.VideoCapabilities?,
+    private fun videoEncoderCandidates(mime: String): List<HardwareVideoEncoder> {
+        return MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .asSequence()
+            .filter { info ->
+                info.isEncoder &&
+                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+                    isHardwareEncoder(info)
+            }
+            .mapNotNull { info ->
+                runCatching {
+                    val caps = info.getCapabilitiesForType(mime)
+                    if (!caps.colorFormats.contains(
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                        )
+                    ) {
+                        null
+                    } else {
+                        HardwareVideoEncoder(info, caps.videoCapabilities)
+                    }
+                }.getOrNull()
+            }
+            .sortedBy { it.info.name }
+            .toList()
+    }
+
+    private fun encoderForMode(
+        candidates: List<HardwareVideoEncoder>,
         width: Int,
         height: Int,
-        frameRate: Double
-    ): Boolean {
-        if (capabilities == null) return false
-        return runCatching {
-            capabilities.areSizeAndRateSupported(width, height, frameRate) ||
-                capabilities.areSizeAndRateSupported(height, width, frameRate)
-        }.getOrDefault(false)
+        fps: Double
+    ): HardwareVideoEncoder? {
+        return candidates.firstOrNull { candidate ->
+            runCatching {
+                candidate.capabilities.areSizeAndRateSupported(width, height, fps) ||
+                    candidate.capabilities.areSizeAndRateSupported(height, width, fps)
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun detectEncoderCapabilities(): EncoderCapabilityReport {
+        // Report only hardware encoders here. A software codec claiming 4K60
+        // support is not a useful guarantee for a live camera/GL pipeline.
+        val avcCandidates = videoEncoderCandidates(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val hevcCandidates = videoEncoderCandidates(MediaFormat.MIMETYPE_VIDEO_HEVC)
+        val avcBest = avcCandidates.firstOrNull()
+        val hevcBest = hevcCandidates.firstOrNull()
+
+        val avc4k30 = encoderForMode(avcCandidates, 3840, 2160, 30.0)
+        val avc4k60 = encoderForMode(avcCandidates, 3840, 2160, 60.0)
+        val hevc4k30 = encoderForMode(hevcCandidates, 3840, 2160, 30.0)
+        val hevc4k60 = encoderForMode(hevcCandidates, 3840, 2160, 60.0)
+
+        return EncoderCapabilityReport(
+            avcSupported = avcBest != null,
+            hevcSupported = hevcBest != null,
+            avcMaxSize = avcBest?.let {
+                Size(it.capabilities.supportedWidths.upper, it.capabilities.supportedHeights.upper)
+            },
+            hevcMaxSize = hevcBest?.let {
+                Size(it.capabilities.supportedWidths.upper, it.capabilities.supportedHeights.upper)
+            },
+            avcMaxBitrateBps = avcBest?.capabilities?.bitrateRange?.upper ?: 0,
+            hevcMaxBitrateBps = hevcBest?.capabilities?.bitrateRange?.upper ?: 0,
+            avcSupports4k30 = avc4k30 != null,
+            avcSupports4k60 = avc4k60 != null,
+            hevcSupports4k60 = hevc4k60 != null,
+            avcSupports1080p60 = encoderForMode(avcCandidates, 1920, 1080, 60.0) != null,
+            hevcSupports1080p60 = encoderForMode(hevcCandidates, 1920, 1080, 60.0) != null,
+            hevcSupports4k30 = hevc4k30 != null,
+            avcSupports720p60 = encoderForMode(avcCandidates, 1280, 720, 60.0) != null,
+            hevcSupports720p60 = encoderForMode(hevcCandidates, 1280, 720, 60.0) != null,
+            avcHardwareAccelerated = avcBest != null,
+            hevcHardwareAccelerated = hevcBest != null,
+            avc4k60EncoderName = avc4k60?.info?.name,
+            hevc4k60EncoderName = hevc4k60?.info?.name
+        )
     }
 
     private fun detectSensors(): SensorCapabilityReport {
