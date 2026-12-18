@@ -44,8 +44,9 @@ class StabilizationEngine(
     private var smoothedPitch: Float = 0f
     private var smoothedRoll: Float = 0f
 
-    // Reused frame-local output buffer for the fused world-up orientation.
+    // Reused frame-local output buffers avoid allocations on every GL frame.
     private val worldUpVector = FloatArray(3)
+    private val imageMotionAxes = FloatArray(2)
 
     // Horizon Level follows absolute fused orientation, but a short low-pass
     // prevents sensor noise from becoming visible frame-to-frame image wobble.
@@ -91,7 +92,8 @@ class StabilizationEngine(
         frameTimestampNs: Long,
         isFrontCamera: Boolean,
         outMatrix3: FloatArray,
-        cameraRollSign: Float = 1f
+        cameraRollSign: Float = 1f,
+        cameraTextureMatrix: FloatArray? = null
     ) {
         val activeMode = mode
         if (!gyroProcessor.hasGyroscope && !gyroProcessor.hasHorizonOrientation) {
@@ -132,6 +134,21 @@ class StabilizationEngine(
                 smoothedRoll = 0f
             }
             lastFrameTsNs = frameTimestampNs
+        }
+
+        // Gyro X/Y are expressed in device coordinates. Rotate and mirror
+        // them into the displayed camera-image axes using the same producer
+        // transform that the shader applies to the texture.
+        if (cameraTextureMatrix != null &&
+            mapGyroMotionToImageAxes(
+                deviceYaw = dYaw,
+                devicePitch = dPitch,
+                textureMatrix = cameraTextureMatrix,
+                out = imageMotionAxes
+            )
+        ) {
+            dYaw = imageMotionAxes[0]
+            dPitch = imageMotionAxes[1]
         }
 
         // Prefer a fused absolute orientation sample interpolated to this
@@ -242,7 +259,7 @@ class StabilizationEngine(
         ) {
             0f
         } else {
-            (((smoothedYaw - integratedYaw) / fovApproxRad) * (if (isFrontCamera) -1f else 1f))
+            ((smoothedYaw - integratedYaw) / fovApproxRad)
                 .coerceIn(-maxShiftUv, maxShiftUv)
         }
         val ty = if (
@@ -318,6 +335,41 @@ class StabilizationEngine(
          * Circular low-pass for horizon roll. The shortest angular path is used
          * so crossing the -180/180 degree boundary never triggers a full spin.
          */
+        /**
+         * Maps device-frame yaw/pitch deltas into the displayed camera-image
+         * axes. The texture matrix maps display UVs to source-camera UVs, so
+         * its normalized 2x2 inverse gives the required source-to-display map.
+         */
+        fun mapGyroMotionToImageAxes(
+            deviceYaw: Float,
+            devicePitch: Float,
+            textureMatrix: FloatArray,
+            out: FloatArray
+        ): Boolean {
+            if (textureMatrix.size < 6 || out.size < 2) return false
+
+            var a = textureMatrix[0]
+            var c = textureMatrix[1]
+            var b = textureMatrix[4]
+            var d = textureMatrix[5]
+
+            val xLength = kotlin.math.sqrt(a * a + c * c)
+            val yLength = kotlin.math.sqrt(b * b + d * d)
+            if (xLength < 1e-6f || yLength < 1e-6f) return false
+
+            a /= xLength
+            c /= xLength
+            b /= yLength
+            d /= yLength
+
+            val determinant = a * d - b * c
+            if (kotlin.math.abs(determinant) < 1e-6f) return false
+
+            out[0] = (d * deviceYaw - b * devicePitch) / determinant
+            out[1] = (-c * deviceYaw + a * devicePitch) / determinant
+            return out[0].isFinite() && out[1].isFinite()
+        }
+
         fun applyAngularDeadband(value: Float, thresholdRad: Float): Float {
             val threshold = thresholdRad.coerceAtLeast(0f)
             val magnitude = abs(value)
