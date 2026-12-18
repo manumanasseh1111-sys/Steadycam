@@ -58,6 +58,52 @@ class StabilizationMathTest {
     }
 
     @Test
+    fun fusedWorldUpVectorProducesCounterRotationAngle() {
+        val thirtyDegrees = Math.toRadians(30.0).toFloat()
+        val upX = kotlin.math.sin(thirtyDegrees)
+        val upY = kotlin.math.cos(thirtyDegrees)
+
+        val roll = HorizonLockEngine.rollRadiansFromWorldUp(upX, upY)
+
+        // HorizonCam's convention: camera image rotation is the negative
+        // of the phone's clockwise roll for the standard back-camera mapping.
+        assertEquals(-thirtyDegrees, roll, 0.001f)
+    }
+
+    @Test
+    fun cameraImageRollSignFollowsSurfaceTextureOrientation() {
+        val backCameraSt = floatArrayOf(
+            0f, -1f, 0f, 0f,
+            -1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            1f, 1f, 0f, 1f
+        )
+        val frontMirroredSt = floatArrayOf(
+            0f, -1f, 0f, 0f,
+            1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 1f, 0f, 1f
+        )
+        val frontUnmirroredSt = backCameraSt.copyOf()
+
+        assertEquals(
+            1f,
+            HorizonLockEngine.cameraImageRollSign(false, backCameraSt),
+            0f
+        )
+        assertEquals(
+            1f,
+            HorizonLockEngine.cameraImageRollSign(true, frontMirroredSt),
+            0f
+        )
+        assertEquals(
+            -1f,
+            HorizonLockEngine.cameraImageRollSign(true, frontUnmirroredSt),
+            0f
+        )
+    }
+
+    @Test
     fun angleNormalizationWrapsWithinMinusPiToPi() {
         val wrapped = HorizonLockEngine.normalizeAngleRad((3.0 * PI).toFloat())
         assertTrue(wrapped <= PI.toFloat() + 0.001f && wrapped >= -PI.toFloat() - 0.001f)
