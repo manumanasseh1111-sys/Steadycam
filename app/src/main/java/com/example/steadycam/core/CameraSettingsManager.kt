@@ -12,7 +12,7 @@ enum class StabilizationMode(val label: String, val description: String) {
     OFF("Off", "Raw sensor feed with no EIS or horizon correction"),
     HARDWARE_ONLY("OIS / Device EIS", "Uses camera hardware OIS & Camera2 EIS when available"),
     GYRO_CINEMATIC("Gyro EIS", "Sensor-fused gyroscope smoothing + dynamic crop compensation"),
-    HORIZON_LEVEL("Horizon Level", "Smooth gyro EIS + roll levelling up to ±45°"),
+    HORIZON_LEVEL("Horizon Level", "Gravity-aware horizon correction up to ±45° with edge-safe crop compensation"),
     HORIZON_LOCK("Horizon Lock 360°", "Full 360° roll lock keeping the horizon horizontal")
 }
 
