@@ -1306,10 +1306,27 @@ class MainActivity : AppCompatActivity() {
         val requested = CameraZoomPresets.presetAt(index)
         val currentLens = cameraEngine.getActiveLens() ?: return
         val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
+        // A physical ultra-wide route can expose only a fixed 1x CameraX
+        // zoom range. When moving back to 1x or above, return to its logical
+        // parent camera before applying digital zoom.
+        val shouldReturnToLogicalCamera = CameraZoomPresets.shouldUseLogicalParentForPreset(
+            activePhysicalCameraId = currentLens.physicalCameraId,
+            activeOpticalFactor = CameraZoomPresets.opticalFactor(currentLens),
+            requestedRatio = requested
+        )
+        val logicalParentLens = if (shouldReturnToLogicalCamera) {
+            lenses.firstOrNull {
+                !it.isFront &&
+                    it.physicalCameraId == null &&
+                    it.cameraId == currentLens.logicalCameraId
+            }
+        } else {
+            null
+        }
         val targetLens = if (currentLens.isFront) {
             currentLens
         } else {
-            CameraZoomPresets.bestLensForPreset(lenses, requested)
+            logicalParentLens ?: CameraZoomPresets.bestLensForPreset(lenses, requested)
         }
         val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
 

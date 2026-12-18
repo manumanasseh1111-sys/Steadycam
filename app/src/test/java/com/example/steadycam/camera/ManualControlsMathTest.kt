@@ -43,6 +43,22 @@ class ManualControlsMathTest {
     }
 
     @Test
+    fun leavingPhysicalUltraWideReturnsToLogicalCameraForNormalZooms() {
+        assertTrue(
+            CameraZoomPresets.shouldUseLogicalParentForPreset("physical-wide", 0.6f, 1.0f)
+        )
+        assertTrue(
+            CameraZoomPresets.shouldUseLogicalParentForPreset("physical-wide", 0.6f, 2.5f)
+        )
+        assertTrue(
+            !CameraZoomPresets.shouldUseLogicalParentForPreset("physical-wide", 0.6f, 0.6f)
+        )
+        assertTrue(
+            !CameraZoomPresets.shouldUseLogicalParentForPreset(null, 1.0f, 1.5f)
+        )
+    }
+
+    @Test
     fun shutterFormattingProducesCinematicFractions() {
         assertEquals("1/48", ManualControlsEngine.formatShutterSpeed(1_000_000_000L / 48L))
         assertEquals("1/1000", ManualControlsEngine.formatShutterSpeed(1_000_000_000L / 1000L))
