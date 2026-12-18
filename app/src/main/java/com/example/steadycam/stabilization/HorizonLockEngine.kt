@@ -28,8 +28,45 @@ class HorizonLockEngine {
     val orientation: StateFlow<HorizonOrientation> = _orientation.asStateFlow()
 
     /**
+     * Updates horizon orientation from Android's fused world-up vector.
+     *
+     * The vector is sampled from TYPE_GAME_ROTATION_VECTOR at the camera
+     * frame timestamp. Its projection into the device X/Y plane gives the
+     * horizon roll without assuming that raw accelerometer X/Y are portrait
+     * aligned or manually integrating gyro samples.
+     */
+    fun updateFromWorldUpVector(
+        upX: Float,
+        upY: Float,
+        upZ: Float,
+        timestampNs: Long
+    ): Float {
+        val horizontalMagnitude = sqrt(upX * upX + upY * upY)
+        // When the camera points almost straight up/down, projected world-up
+        // has too little length to define a stable horizon. Hold last good roll.
+        if (horizontalMagnitude < 0.05f) return fusedRollRad
+
+        fusedRollRad = normalizeAngleRad(atan2(-upX.toDouble(), upY.toDouble()).toFloat())
+        fusedPitchRad = atan2(upZ.toDouble(), horizontalMagnitude.toDouble()).toFloat()
+        initialized = true
+
+        if (timestampNs - lastUiEmitNs >= 33_000_000L) {
+            lastUiEmitNs = timestampNs
+            val rDeg = Math.toDegrees(fusedRollRad.toDouble()).toFloat()
+            val pDeg = Math.toDegrees(fusedPitchRad.toDouble()).toFloat()
+            _orientation.value = HorizonOrientation(
+                rollDeg = rDeg,
+                pitchDeg = pDeg,
+                isLevel = abs(rDeg) < 1.5f
+            )
+        }
+        return fusedRollRad
+    }
+
+    /**
      * Updates fused roll & pitch given angular rate delta (radians) over dtSec
-     * and the latest accelerometer reading.
+     * and the latest accelerometer reading. Used as a fallback when no fused
+     * rotation-vector sensor is available.
      */
     fun update(
         dPitchRad: Float,
@@ -92,6 +129,23 @@ class HorizonLockEngine {
             val horiz = sqrt((ax * ax + ay * ay).toDouble()).toFloat().coerceAtLeast(0.001f)
             val pitch = atan2(az.toDouble(), horiz.toDouble()).toFloat()
             return pitch to roll
+        }
+
+        fun rollRadiansFromWorldUp(upX: Float, upY: Float): Float =
+            normalizeAngleRad(atan2(-upX.toDouble(), upY.toDouble()).toFloat())
+
+        /**
+         * Maps device roll into the actual camera-image roll using the
+         * SurfaceTexture transform determinant. This follows the same
+         * orientation detection used by the HorizonCam frame planner.
+         */
+        fun cameraImageRollSign(isFrontCamera: Boolean, surfaceTextureMatrix: FloatArray): Float {
+            if (surfaceTextureMatrix.size < 6) return 1f
+            val determinant =
+                surfaceTextureMatrix[0] * surfaceTextureMatrix[5] -
+                    surfaceTextureMatrix[4] * surfaceTextureMatrix[1]
+            val deviceAligned = if (isFrontCamera) determinant > 0f else determinant < 0f
+            return if (deviceAligned) 1f else -1f
         }
 
         fun normalizeAngleRad(angle: Float): Float {
