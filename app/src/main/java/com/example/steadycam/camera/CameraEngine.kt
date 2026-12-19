@@ -769,9 +769,11 @@ class CameraEngine(
         }
         imageCapture = capture
 
-        // Avoid binding extra analysis streams in high-frame-rate video and
-        // full-resolution photo modes. These streams compete with the main
-        // camera output for sensor/ISP bandwidth on some devices.
+        // Full-resolution photo and high-frame-rate video sessions keep their
+        // sensor/ISP bandwidth for capture. For 4K30, however, retain a tiny
+        // 320x180 Y-plane stream so the scene-exposure controller can keep working.
+        // Main AI detections are disabled for that mode; only the cheap luminance
+        // meter runs, avoiding ML Kit inference competing with the 4K encoder.
         val highFrameRateVideo =
             settings.captureMode == CaptureMode.VIDEO && settings.targetFps >= 60
         val fullResolutionPhoto =
@@ -782,12 +784,19 @@ class CameraEngine(
                 requestedVideoSize.width.toLong() * requestedVideoSize.height >= 3840L * 2160L
         val needsAnalysis =
             settings.aiTrackingEnabled || settings.aiAutoExposureAssist || settings.showHistogram
-        val imageAnalysis = if (
-            needsAnalysis && !highFrameRateVideo && !highResolutionVideo && !fullResolutionPhoto
-        ) {
-            val analysisRes = Size(640, 480)
+        val useLightweight4kExposureMeter =
+            highResolutionVideo && settings.aiAutoExposureAssist
+        val bindAnalysis = needsAnalysis &&
+            !highFrameRateVideo &&
+            !fullResolutionPhoto &&
+            (!highResolutionVideo || useLightweight4kExposureMeter)
+        val imageAnalysis = if (bindAnalysis) {
+            val analysisRes = if (highResolutionVideo) Size(320, 180) else Size(640, 480)
             val analysisSelector =
                 ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(
+                        AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                    )
                     .setResolutionStrategy(
                         ResolutionStrategy(
                             analysisRes,
