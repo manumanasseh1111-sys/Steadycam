@@ -576,6 +576,32 @@ class VideoRecordingEngine(
                 setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+
+                // This GL camera pipeline produces standard SDR RGB frames.
+                // Tag the resulting MP4 explicitly as BT.709 SDR instead of
+                // allowing encoders to inherit an SD-era/default colour matrix.
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+
+                // Request AVC High when this exact hardware encoder advertises it.
+                // Fall back to Main/Baseline rather than forcing an unsupported profile.
+                if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) {
+                    val supportedProfiles = codecCaps.profileLevels
+                        .map { it.profile }
+                        .toSet()
+                    val avcProfile = when {
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileHigh in supportedProfiles ->
+                            MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileMain in supportedProfiles ->
+                            MediaCodecInfo.CodecProfileLevel.AVCProfileMain
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline in supportedProfiles ->
+                            MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                        else -> null
+                    }
+                    avcProfile?.let { setInteger(MediaFormat.KEY_PROFILE, it) }
+                }
+
                 // Prefer VBR when the hardware encoder supports it. At the
                 // same average bitrate, VBR can spend more bits on complex motion
                 // and fine detail instead of wasting them on easy/static frames.
