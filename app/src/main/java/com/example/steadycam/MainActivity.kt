@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private var cameraStarted = false
     private var nativeCamera2StartPending = false
     private var nativeCamera2PhotoPending = false
+    private var standardPhotoPending = false
     private var lastAutoEvMs = 0L
     private var autoExposureMeteringPending = false
     private var preHorizonLockCameraId: String? = null
@@ -872,7 +873,7 @@ class MainActivity : AppCompatActivity() {
                         if (s.showHistogram) {
                             binding.histogramView.updateBins(res.histogramBins)
                         }
-                        if (s.aiAutoExposureAssist) {
+                        if (s.aiAutoExposureAssist && !standardPhotoPending && !nativeCamera2PhotoPending) {
                             val now = System.currentTimeMillis()
                             val exposureState = manualControlsEngine.state.value
                             val lens = cameraEngine.getActiveLens()
@@ -880,7 +881,7 @@ class MainActivity : AppCompatActivity() {
                             val evStep = lens?.aeCompensationStep?.toFloat()
                                 ?.takeIf { it.isFinite() && it > 0f }
                             if (
-                                now - lastAutoEvMs > 300L &&
+                                now - lastAutoEvMs > 650L &&
                                 exposureState.isAutoExposure &&
                                 !exposureState.aeLocked &&
                                 aeRange != null &&
@@ -1377,26 +1378,31 @@ class MainActivity : AppCompatActivity() {
                 colorGradeParams.copy(beforeAfterCompare = false)
             }
 
-            Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
-            if (is48MpCapture) {
-                Toast.makeText(
-                    this,
-                    "48 MP mode saves the untouched full-resolution original; LUT and AI processing are skipped.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            photoCaptureEngine.capturePhoto(
-                imageCapture = capture,
-                executor = cameraEngine.captureExecutor,
-                activeLut = activeLut,
-                colorParams = captureColorParams,
-                aiEnhanceEnabled = runAiEnhancement,
-                isFrontCamera = isFront,
-                captureRawJpegPair = is48MpCapture &&
-                    cameraEngine.isFullSensorRawJpegCaptureEnabled()
-            ) { result ->
-                runOnUiThread {
-                    result.onSuccess { res ->
+            if (standardPhotoPending) return
+            standardPhotoPending = true
+            Toast.makeText(this, "Metering scene...", Toast.LENGTH_SHORT).show()
+
+            // Freeze AI EV changes while CameraX finishes AE convergence, then
+            // capture using the settled sensor exposure rather than an in-between frame.
+            cameraEngine.runWhenExposureSettled {
+                if (isFinishing || isDestroyed) {
+                    standardPhotoPending = false
+                    return@runWhenExposureSettled
+                }
+                Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
+                photoCaptureEngine.capturePhoto(
+                    imageCapture = capture,
+                    executor = cameraEngine.captureExecutor,
+                    activeLut = activeLut,
+                    colorParams = captureColorParams,
+                    aiEnhanceEnabled = runAiEnhancement,
+                    isFrontCamera = isFront,
+                    captureRawJpegPair = is48MpCapture &&
+                        cameraEngine.isFullSensorRawJpegCaptureEnabled()
+                ) { result ->
+                    runOnUiThread {
+                        standardPhotoPending = false
+                        result.onSuccess { res ->
                         val megapixels = (
                             res.capturedWidth.toLong() * res.capturedHeight.toLong() / 100_000L
                         ).toFloat() / 10f
@@ -1432,8 +1438,9 @@ class MainActivity : AppCompatActivity() {
                             }
                         ).show()
                         refreshGalleryThumbnail()
-                    }.onFailure { err ->
-                        Toast.makeText(this, "Capture failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, "Capture failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
