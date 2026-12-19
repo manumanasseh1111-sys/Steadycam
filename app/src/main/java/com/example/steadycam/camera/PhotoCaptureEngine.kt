@@ -93,6 +93,7 @@ class PhotoCaptureEngine(
                     ioScope.launch(Dispatchers.Default) {
                         var workBitmap: Bitmap? = null
                         var aiSubjectMask: Bitmap? = null
+                        var aiEnhanceAmount = 0f
                         var processedBitmap: Bitmap? = null
                         var initialResultDelivered = false
 
@@ -175,6 +176,7 @@ class PhotoCaptureEngine(
                                         runSemanticModels = allowSemanticAi
                                     )
                                     aiSubjectMask = analysis.subjectMask
+                                    aiEnhanceAmount = analysis.aiEnhanceAmount
                                     analysis.adjustedParams
                                 } else {
                                     colorParams
@@ -185,7 +187,7 @@ class PhotoCaptureEngine(
                                     lut = activeLut,
                                     params = enhancedParams,
                                     subjectMaskBitmap = aiSubjectMask,
-                                    aiEnhanceAmount = if (aiEnhanceEnabled && aiSubjectMask != null) 0.85f else 0.4f
+                                    aiEnhanceAmount = aiEnhanceAmount
                                 )
 
                                 val tag = buildString {
