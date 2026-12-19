@@ -155,7 +155,9 @@ class ImageEnhancementEngine {
     private fun analyzeLuminanceStats(bmp: Bitmap): LumaStats {
         val stepX = (bmp.width / 64).coerceAtLeast(1)
         val stepY = (bmp.height / 64).coerceAtLeast(1)
-        val samples = FloatArray(64 * 64)
+        val sampleColumns = (bmp.width + stepX - 1) / stepX
+        val sampleRows = (bmp.height + stepY - 1) / stepY
+        val samples = FloatArray((sampleColumns * sampleRows).coerceAtLeast(1))
         var sum = 0.0
         var count = 0
         var dark = 0
@@ -173,7 +175,7 @@ class ImageEnhancementEngine {
                 val b = Color.blue(px) / 255f
                 val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
                 sum += lum
-                if (count < samples.size) samples[count] = lum
+                samples[count] = lum
                 count++
                 if (lum < 0.18f) dark++
                 if (lum > 0.86f) bright++
@@ -185,7 +187,7 @@ class ImageEnhancementEngine {
         }
 
         val n = count.coerceAtLeast(1)
-        val sorted = samples.copyOf(minOf(count, samples.size)).sortedArray()
+        val sorted = samples.copyOf(count).sortedArray()
         val lowIndex = (sorted.size * 0.05f).toInt().coerceIn(0, sorted.lastIndex)
         val highIndex = (sorted.size * 0.95f).toInt().coerceIn(0, sorted.lastIndex)
 
