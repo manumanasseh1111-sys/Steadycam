@@ -180,6 +180,7 @@ class Camera2Controller(
                             liveExposureCompensationIndex = result.get(
                                 CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION
                             ),
+                            updatedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
                             afStateLabel = mapAfState(
                                 result.get(CaptureResult.CONTROL_AF_STATE)
                             ),
