@@ -33,6 +33,7 @@ data class PerformanceMetrics(
     val systemAvailMemMb: Long = 0L,
     val gpuFrameTimeMs: Float = 0f,
     val aiInferenceTimeMs: Float = 0f,
+    val exposureAnalysisTimeMs: Float = 0f,
     val thermalLevel: ThermalLevel = ThermalLevel.NONE,
     val activeResolution: String = "--",
     val activeBitrateMbps: Float = 0f,
@@ -68,6 +69,7 @@ class PerformanceManager(context: Context) {
 
     private val lastGpuNs = AtomicLong(0L)
     private val lastAiNs = AtomicLong(0L)
+    private val lastExposureAnalysisNs = AtomicLong(0L)
 
     @Volatile
     private var currentResolutionText: String = "--"
@@ -134,6 +136,10 @@ class PerformanceManager(context: Context) {
 
     fun onAiInferenceCompleted(durationNs: Long) {
         lastAiNs.set(durationNs)
+    }
+
+    fun onExposureAnalysisCompleted(durationNs: Long) {
+        lastExposureAnalysisNs.set(durationNs.coerceAtLeast(0L))
     }
 
     /**
@@ -203,6 +209,7 @@ class PerformanceManager(context: Context) {
             systemAvailMemMb = availSysMb,
             gpuFrameTimeMs = (lastGpuNs.get() / 1_000_000f * 100f).roundToInt() / 100f,
             aiInferenceTimeMs = (lastAiNs.get() / 1_000_000f * 10f).roundToInt() / 10f,
+            exposureAnalysisTimeMs = (lastExposureAnalysisNs.get() / 1_000_000f * 100f).roundToInt() / 100f,
             thermalLevel = thermalLevel,
             activeResolution = currentResolutionText,
             activeBitrateMbps = (currentBitrateMbps * 10f).roundToInt() / 10f,
