@@ -83,10 +83,12 @@
             android:gravity="center"
             android:fontFamily="sans-serif-medium"
             android:letterSpacing="0.16"
-            android:text="STEADY"
-            android:textColor="@color/sc_text_secondary"
+            android:text="STEADYCAM&#10;PRECISION CAMERA"
+            android:textColor="@color/sc_text_primary"
             android:textSize="9sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:maxLines="2"
+            android:lineSpacingExtra="1dp" />
 
         <TextView
             android:id="@+id/btnResFpsPill"
@@ -230,6 +232,7 @@
         android:textSize="32sp"
         android:fontFamily="sans-serif-light"
         android:alpha="0.9"
+        android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -272,6 +275,21 @@
             android:text="⌖"
             android:textColor="@color/sc_text_primary"
             android:textSize="21sp" />
+
+        <TextView
+            android:id="@+id/btnQuickGuides"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:clickable="true"
+            android:contentDescription="Cycle composition guides"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="3×3"
+            android:textColor="@color/sc_emerald"
+            android:textSize="9sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnQuickAi"
@@ -1076,7 +1094,7 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_camera_chip_selector"
                 android:gravity="center"
-                android:text="PRO"
+                android:text="MANUAL"
                 android:textColor="@color/sc_text_secondary"
                 android:textSize="9sp"
                 android:textStyle="bold" />
@@ -1115,7 +1133,7 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_camera_chip_selector"
                 android:gravity="center"
-                android:text="LUT"
+                android:text="LOOKS"
                 android:textColor="@color/sc_text_secondary"
                 android:textSize="9sp"
                 android:textStyle="bold" />
@@ -1127,7 +1145,7 @@
                 android:layout_weight="1.05"
                 android:background="@drawable/bg_camera_chip_selector"
                 android:gravity="center"
-                android:text="MORE"
+                android:text="STAB"
                 android:textColor="@color/sc_text_secondary"
                 android:textSize="9sp"
                 android:textStyle="bold" />

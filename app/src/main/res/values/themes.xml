@@ -1,8 +1,8 @@
 <resources>
     <style name="Base.Theme.Steadycam" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/sc_amber</item>
+        <item name="colorPrimary">@color/sc_emerald</item>
         <item name="colorOnPrimary">@color/black</item>
-        <item name="colorSecondary">@color/sc_cyan</item>
+        <item name="colorSecondary">@color/sc_amber</item>
         <item name="colorSurface">@color/sc_surface_dark</item>
         <item name="colorSurfaceVariant">@color/sc_surface_elevated</item>
         <item name="colorOnSurface">@color/sc_text_primary</item>

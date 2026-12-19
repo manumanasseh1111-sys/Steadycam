@@ -9,12 +9,12 @@
     <color name="sc_surface_elevated">#FF1B212A</color>
     <color name="sc_glass_bar">#D40B0E14</color>
     <color name="sc_glass_panel">#ED10141B</color>
-    <color name="sc_amber">#FFE2E7EF</color>
-    <color name="sc_amber_dim">#44E2E7EF</color>
+    <color name="sc_amber">#FF4DE7C6</color>
+    <color name="sc_amber_dim">#444DE7C6</color>
     <color name="sc_red_rec">#FFFF453A</color>
-    <color name="sc_emerald">#FF79D8B8</color>
-    <color name="sc_cyan">#FF9BCBFA</color>
-    <color name="sc_text_primary">#FFF5F7FB</color>
-    <color name="sc_text_secondary">#FFA2ADBC</color>
+    <color name="sc_emerald">#FF4DE7C6</color>
+    <color name="sc_cyan">#FFA3FFE9</color>
+    <color name="sc_text_primary">#FFF2FAF8</color>
+    <color name="sc_text_secondary">#FFA4B9B5</color>
     <color name="sc_stroke_subtle">#35FFFFFF</color>
 </resources>

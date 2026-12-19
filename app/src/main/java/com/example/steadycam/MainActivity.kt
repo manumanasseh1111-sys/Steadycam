@@ -249,6 +249,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.glCameraView.onExposureDragSteps = { steps ->
+            val lens = cameraEngine.getActiveLens()
+            val state = manualControlsEngine.state.value
+            val range = lens?.aeCompensationRange
+            if (range != null && state.isAutoExposure && !state.aeLocked) {
+                val nextIndex = (state.evIndex + steps).coerceIn(range.lower, range.upper)
+                if (nextIndex != state.evIndex) {
+                    manualControlsEngine.update { it.copy(evIndex = nextIndex) }
+                    cameraEngine.applyExposureCompensationIndex(nextIndex)
+                }
+            }
+        }
+
         binding.seekZoomPreset.setOnSeekBarChangeListener(simpleSeekListener { progress, fromUser ->
             if (fromUser) applyZoomPreset(progress)
         })
@@ -371,6 +384,15 @@ class MainActivity : AppCompatActivity() {
         binding.btnAutoExposure.setOnClickListener { applyInstantAutoExposure() }
         binding.btnQuickLevel.setOnClickListener {
             binding.switchHorizonUi.isChecked = !binding.switchHorizonUi.isChecked
+        }
+        binding.btnQuickGuides.setOnClickListener {
+            val style = binding.horizonLevelView.cycleFrameGuideStyle()
+            binding.switchGrid.isChecked = style != com.example.steadycam.ui.FrameGuideStyle.OFF
+            binding.btnQuickGuides.text = style.shortLabel
+            binding.btnQuickGuides.contentDescription = "Frame guide: ${style.description}"
+            binding.btnQuickGuides.isSelected = style != com.example.steadycam.ui.FrameGuideStyle.OFF
+            binding.btnQuickGuides.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            Toast.makeText(this, "Frame guide · ${style.description}", Toast.LENGTH_SHORT).show()
         }
         binding.btnQuickAi.setOnClickListener {
             binding.switchAiTracking.isChecked = !binding.switchAiTracking.isChecked
@@ -1018,6 +1040,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnQuickAi.isSelected = s.aiTrackingEnabled
         binding.btnWheelGrid.isSelected = s.showGrid
         binding.horizonLevelView.showGrid = s.showGrid
+        binding.btnQuickGuides.text = if (s.showGrid) binding.horizonLevelView.frameGuideStyle.shortLabel else "OFF"
+        binding.btnQuickGuides.isSelected = s.showGrid
         binding.horizonLevelView.showHorizon = s.showHorizonIndicator
         binding.switchGrid.isChecked = s.showGrid
         binding.switchHorizonUi.isChecked = s.showHorizonIndicator

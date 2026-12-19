@@ -20,17 +20,17 @@ class HistogramOverlayView @JvmOverloads constructor(
     private val path = Path()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(165, 12, 16, 22)
+        color = Color.argb(174, 8, 18, 20)
         style = Paint.Style.FILL
     }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(190, 235, 240, 248)
+        color = Color.argb(198, 77, 231, 198)
         style = Paint.Style.FILL
     }
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(90, 255, 255, 255)
+        color = Color.argb(112, 77, 231, 198)
         style = Paint.Style.STROKE
         strokeWidth = 2f
     }
