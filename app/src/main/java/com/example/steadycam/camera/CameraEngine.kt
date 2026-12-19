@@ -1208,10 +1208,12 @@ class CameraEngine(
                 while (
                     android.os.SystemClock.elapsedRealtime() - startedAt < maxWaitMs
                 ) {
-                    val aeState = manualControlsEngine.state.value.telemetry.aeStateLabel
-                    if (aeState == "AE OK" || aeState == "AE LOCK" || aeState == "LOW LIGHT") {
-                        break
-                    }
+                    val telemetry = manualControlsEngine.state.value.telemetry
+                    val hasFreshResult = telemetry.updatedAtElapsedMs >= startedAt
+                    val aeSettled = telemetry.aeStateLabel == "AE OK" ||
+                        telemetry.aeStateLabel == "AE LOCK" ||
+                        telemetry.aeStateLabel == "LOW LIGHT"
+                    if (hasFreshResult && aeSettled) break
                     delay(40L)
                 }
             }
