@@ -156,11 +156,11 @@ class ZoomArcControlView @JvmOverloads constructor(
 
         panelPath.reset()
         panelPath.moveTo(centerX, 0f)
-        panelPath.arcTo(arcBounds, 270f, 180f, false)
+        panelPath.arcTo(arcBounds, 270f, -180f, false)
         panelPath.lineTo(centerX, 0f)
         panelPath.close()
         canvas.drawPath(panelPath, panelPaint)
-        canvas.drawArc(arcBounds, 270f, 180f, false, edgePaint)
+        canvas.drawArc(arcBounds, 270f, -180f, false, edgePaint)
 
         val stops = listOf(0.6f, 1f, 2f, 5f, 10f)
             .filter { it >= minimumZoom && it <= maximumZoom }
