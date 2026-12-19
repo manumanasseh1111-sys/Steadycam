@@ -39,8 +39,11 @@ data class SceneExposureAdvice(
     val meanLuma: Float = 0.5f,
     val highlightClipRatio: Float = 0f,
     val shadowCrushRatio: Float = 0f,
+    /** Legacy bounded AE-index suggestion retained for diagnostics. */
     val suggestedEvDelta: Int = 0,
-    val hintLabel: String = "Balanced"
+    val hintLabel: String = "Balanced",
+    /** Absolute scene correction in EV stops. Convert with the device's AE compensation step. */
+    val suggestedEvStops: Float = 0f
 )
 
 data class AiFrameResult(
