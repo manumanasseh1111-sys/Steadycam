@@ -51,6 +51,10 @@ class AIEngine(
     @Volatile
     var exposureAssistEnabled: Boolean = true
 
+    /** In 4K30, skip costly detector models but keep the low-resolution exposure meter live. */
+    @Volatile
+    var exposureOnlyMode: Boolean = false
+
     @Volatile
     var isFrontCamera: Boolean = false
 
@@ -103,17 +107,21 @@ class AIEngine(
         val interval = performanceManager.getEffectiveAiIntervalMs()
 
         // Always compute quick Y-plane histogram if requested, even between ML ticks
-        val shouldRunMl = trackingEnabled && !modelInitFailed &&
+        val shouldRunMl = trackingEnabled && !exposureOnlyMode && !modelInitFailed &&
             (nowMs - lastAnalysisWallMs >= interval) && isBusy.compareAndSet(false, true)
 
         if (!shouldRunMl) {
             // Keep scene-metering data fresh even when automatic exposure feedback
             // is switched off. The one-tap Auto button still needs the latest frame.
-            val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
+            val (bins, advice) = measureExposure(imageProxy)
             val cur = _results.value
             _results.value = cur.copy(
+                subjects = if (exposureOnlyMode) emptyList() else cur.subjects,
+                lockedSubject = if (exposureOnlyMode) null else cur.lockedSubject,
                 histogramBins = if (histogramEnabled) bins else cur.histogramBins,
-                exposureAdvice = advice
+                exposureAdvice = advice,
+                inferenceTimeMs = if (exposureOnlyMode) 0f else cur.inferenceTimeMs,
+                statusNote = if (exposureOnlyMode) "4K exposure meter" else cur.statusNote
             )
             imageProxy.close()
             return
@@ -133,7 +141,7 @@ class AIEngine(
         val rotatedW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
         val rotatedH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
 
-        val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
+        val (bins, advice) = measureExposure(imageProxy)
 
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
         val objTask = objectDetector!!.process(inputImage)
@@ -246,6 +254,13 @@ class AIEngine(
         } else {
             NormRect(l, t, r, b)
         }
+    }
+
+    private fun measureExposure(proxy: ImageProxy): Pair<IntArray, SceneExposureAdvice> {
+        val startedNs = System.nanoTime()
+        val result = computeYPlaneHistogramAndAdvice(proxy)
+        performanceManager.onExposureAnalysisCompleted(System.nanoTime() - startedNs)
+        return result
     }
 
     private fun computeYPlaneHistogramAndAdvice(proxy: ImageProxy): Pair<IntArray, SceneExposureAdvice> {
