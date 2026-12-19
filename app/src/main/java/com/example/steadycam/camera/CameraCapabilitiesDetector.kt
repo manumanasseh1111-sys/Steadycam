@@ -217,6 +217,21 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 } else {
                     emptyList()
                 }
+                val has30FpsAeRange = fpsRanges.any {
+                    it.lower <= 30 && it.upper >= 30
+                }
+                val supported30FpsRecordingSizes = if (
+                    has30FpsAeRange && map != null && mediaRecorderSizes.isNotEmpty()
+                ) {
+                    mediaRecorderSizes.filter { size ->
+                        val minFrameDurationNs = runCatching {
+                            map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+                        }.getOrDefault(Long.MAX_VALUE)
+                        minFrameDurationNs == 0L || minFrameDurationNs <= 33_333_333L
+                    }
+                } else {
+                    emptyList()
+                }
                 val regularPhotoSizes = runCatching {
                     map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
@@ -328,6 +343,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     supportedFpsRanges = fpsRanges,
                     supported60FpsSizes = supported60FpsSizes,
                     supported60FpsRecordingSizes = supported60FpsRecordingSizes,
+                    supported30FpsRecordingSizes = supported30FpsRecordingSizes,
                     supportedVideoSizes = videoSizes,
                     supportedPhotoSizes = photoSizes,
                     maximumResolutionPhotoSizes = maximumResolutionPhotoSizes,
