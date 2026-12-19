@@ -678,7 +678,7 @@ class Camera2ProCaptureEngine(
                             )
                         } else {
                             failVideoStart(
-                                IllegalStateException("Camera2 could not configure a 60 FPS recording session."),
+                                IllegalStateException("Camera2 could not configure the requested video recording session (${fpsRange.lower}-${fpsRange.upper} FPS)."),
                                 onError
                             )
                         }
