@@ -177,6 +177,9 @@ class Camera2Controller(
                             liveFrameDurationNs = result.get(
                                 CaptureResult.SENSOR_FRAME_DURATION
                             ),
+                            liveExposureCompensationIndex = result.get(
+                                CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION
+                            ),
                             afStateLabel = mapAfState(
                                 result.get(CaptureResult.CONTROL_AF_STATE)
                             ),
