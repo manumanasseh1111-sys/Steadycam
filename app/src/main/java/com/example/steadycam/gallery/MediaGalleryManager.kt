@@ -249,7 +249,8 @@ class MediaGalleryManager(private val context: Context) {
     private fun writeExifOrientation(uri: Uri, orientationDegrees: Int) {
         val normalized = ((orientationDegrees % 360) + 360) % 360
         if (normalized == 0) return
-        val descriptor = context.contentResolver.openFileDescriptor(uri, "rw") ?: return
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "rw")
+            ?: error("Unable to open the saved JPEG to write its orientation metadata.")
         descriptor.use {
             val exif = ExifInterface(it.fileDescriptor)
             exif.setAttribute(
