@@ -110,7 +110,7 @@ class PhotoCaptureEngine(
                                         jpegBytes = jpegBytes,
                                         displayName = "SC_ORIG_$timestamp.jpg",
                                         orientationDegrees = rotationDeg
-                                    )
+                                    ) ?: error("Unable to save original JPEG")
                                 }
                             } else {
                                 val bitmapRaw = BitmapFactory.decodeByteArray(
@@ -129,7 +129,7 @@ class PhotoCaptureEngine(
                                         displayName = "SC_ORIG_$timestamp.jpg",
                                         isProcessedVersion = false,
                                         lutTitle = null
-                                    )
+                                    ) ?: error("Unable to save front-camera original")
                                 }
                             }
 
@@ -206,7 +206,7 @@ class PhotoCaptureEngine(
                                         isProcessedVersion = true,
                                         lutTitle = activeLut?.title
                                             ?: if (aiEnhanceEnabled) "AI Enhanced" else "Graded"
-                                    )
+                                    ) ?: error("Unable to save processed photo")
                                 }
 
                                 processedBitmap?.recycle()
