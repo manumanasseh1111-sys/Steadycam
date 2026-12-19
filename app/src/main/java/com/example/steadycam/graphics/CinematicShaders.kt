@@ -122,21 +122,25 @@ object CinematicShaders {
                 return clamp(mix(low, high, step(vec3(0.0031308), value)), 0.0, 1.0);
             }
 
-            // A gentle luminance-only shoulder/toe approximates a natural
-            // photographic tone curve. It cannot recover clipped sensor data,
-            // but it avoids hard clipping after small exposure/grade adjustments.
+            // Subtle luminance-only toe and shoulder, evaluated in linear light.
+            // This keeps green foliage and skin hues stable while gently lifting
+            // deep shadows and rolling bright values before the final SDR encode.
+            // It cannot recreate sensor data that was already clipped.
             vec3 applyNaturalToneCurve(vec3 inputColor) {
                 const vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
-                float luma = dot(inputColor, lumaWeights);
-                float shadowMask = pow(1.0 - clamp(luma, 0.0, 1.0), 3.0);
-                float highlightMask = pow(clamp(luma, 0.0, 1.0), 4.0);
+                vec3 linearColor = srgbToLinear(clamp(inputColor, 0.0, 1.0));
+                float luma = dot(linearColor, lumaWeights);
+                float safeLuma = clamp(luma, 0.0, 1.0);
+                float shadowMask = pow(1.0 - safeLuma, 3.0);
+                float highlightMask = pow(safeLuma, 4.0);
                 float adjustedLuma = clamp(
-                    luma + 0.010 * shadowMask - 0.025 * highlightMask,
+                    safeLuma + 0.006 * shadowMask - 0.025 * highlightMask,
                     0.0,
                     1.0
                 );
-                float ratio = adjustedLuma / max(luma, 0.015);
-                return clamp(inputColor * ratio, 0.0, 1.0);
+                float ratio = adjustedLuma / max(luma, 0.002);
+                vec3 adjustedLinear = clamp(linearColor * ratio, 0.0, 1.0);
+                return linearToSrgb(adjustedLinear);
             }
 
             // AMD FidelityFX CAS sharpen-only kernel (3x3 neighbourhood, no upscaling).
