@@ -13,7 +13,7 @@ import kotlin.math.roundToInt
  */
 internal object SceneExposureMeter {
 
-    private const val TARGET_MEDIAN_LUMA = 0.36f
+    private const val TARGET_MEDIAN_LUMA = 0.42f
     private const val LOG_TWO = 0.6931472f
 
     fun toAeCompensationIndexDelta(
@@ -26,7 +26,7 @@ internal object SceneExposureMeter {
         ) return 0
 
         // Avoid toggling a whole camera EV step for tiny metering noise.
-        if (abs(suggestedEvStops) < compensationStep * 0.60f) return 0
+        if (abs(suggestedEvStops) < compensationStep * 0.40f) return 0
         return (suggestedEvStops / compensationStep).roundToInt()
     }
 
