@@ -886,17 +886,20 @@ class MainActivity : AppCompatActivity() {
                                 aeRange != null &&
                                 evStep != null
                             ) {
-                                val targetIndex = (res.exposureAdvice.suggestedEvStops / evStep)
+                                // The meter returns a correction from the current
+                                // frame, not an absolute EV setting. Add it to the
+                                // current camera index so the loop converges instead
+                                // of repeatedly resetting exposure toward zero.
+                                val correctionIndex = (res.exposureAdvice.suggestedEvStops / evStep)
                                     .roundToInt()
+                                val targetIndex = (exposureState.evIndex + correctionIndex)
                                     .coerceIn(aeRange.lower, aeRange.upper)
 
                                 val delta = targetIndex - exposureState.evIndex
-                                // Slew toward the scene target instead of jumping
-                                // several EV steps in one frame. Large changes still
-                                // converge quickly, while small changes stay subtle.
-                                val maxStep = if (kotlin.math.abs(delta) > 3) 2 else 1
+                                // Move one hardware EV step per interval. Camera AE gets
+                                // time to settle before the next frame-based correction.
                                 val nextIndex = exposureState.evIndex +
-                                    delta.coerceIn(-maxStep, maxStep)
+                                    delta.coerceIn(-1, 1)
 
                                 if (nextIndex != exposureState.evIndex) {
                                     lastAutoEvMs = now
@@ -1740,10 +1743,14 @@ class MainActivity : AppCompatActivity() {
                 val evStep = lens?.aeCompensationStep?.toFloat()
                     ?.takeIf { it.isFinite() && it > 0f }
                 val range = lens?.aeCompensationRange
-                val targetIndex = if (evStep != null && range != null) {
-                    (advice.suggestedEvStops / evStep)
-                        .roundToInt()
-                        .coerceIn(range.lower, range.upper)
+                val currentIndex = manualControlsEngine.state.value.evIndex
+                val correctionIndex = if (evStep != null && range != null) {
+                    (advice.suggestedEvStops / evStep).roundToInt()
+                } else {
+                    0
+                }
+                val targetIndex = if (range != null) {
+                    (currentIndex + correctionIndex).coerceIn(range.lower, range.upper)
                 } else {
                     0
                 }
