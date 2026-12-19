@@ -285,6 +285,21 @@
             android:textColor="@color/sc_text_primary"
             android:textSize="11sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnAutoExposure"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_camera_chip_selector"
+            android:clickable="true"
+            android:contentDescription="Auto adjust exposure for current scene lighting"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="AUTO"
+            android:textColor="@color/sc_cyan"
+            android:textSize="9sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <!-- Vertical zoom presets available in the current camera engine. -->
