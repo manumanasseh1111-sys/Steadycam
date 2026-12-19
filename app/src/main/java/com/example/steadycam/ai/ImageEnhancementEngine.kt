@@ -84,33 +84,35 @@ class ImageEnhancementEngine {
         // high-dynamic-range outdoor scenes where it would make clipping worse.
         val mixedHighDynamicRange = stats.brightRatio > 0.12f && stats.darkRatio > 0.12f
         val shadowLift = when {
-            stats.darkRatio > 0.40f -> 0.34f
-            stats.darkRatio > 0.27f -> 0.27f
-            stats.darkRatio > 0.16f -> 0.18f
-            else -> 0.05f
+            stats.darkRatio > 0.40f -> 0.20f
+            stats.darkRatio > 0.27f -> 0.15f
+            stats.darkRatio > 0.16f -> 0.10f
+            else -> 0.02f
         }
         val highlightRecovery = when {
-            stats.highlightClipRatio > 0.20f -> -0.58f
-            stats.highlightClipRatio > 0.10f -> -0.48f
-            stats.brightRatio > 0.28f -> -0.40f
-            stats.brightRatio > 0.14f -> -0.30f
-            stats.brightRatio > 0.06f -> -0.17f
-            else -> -0.05f
+            stats.highlightClipRatio > 0.20f -> -0.38f
+            stats.highlightClipRatio > 0.10f -> -0.30f
+            stats.brightRatio > 0.28f -> -0.26f
+            stats.brightRatio > 0.14f -> -0.18f
+            stats.brightRatio > 0.06f -> -0.10f
+            else -> -0.02f
         }
+        // Keep contrast restrained in outdoor/high-dynamic-range images so
+        // shadow foliage does not become muddy and bright petals do not clip.
         val contrastBoost = when {
-            mixedHighDynamicRange || stats.dynamicRange > 0.78f -> 0.04f
-            stats.dynamicRange < 0.45f -> 0.14f
-            else -> 0.09f
+            mixedHighDynamicRange || stats.dynamicRange > 0.78f -> 0.01f
+            stats.dynamicRange < 0.45f -> 0.08f
+            else -> 0.035f
         }
         val nrBoost = when {
-            stats.meanLuma < 0.22f || stats.shadowCrushRatio > 0.22f -> 0.30f
-            stats.meanLuma < 0.30f -> 0.22f
-            else -> 0.10f
+            stats.meanLuma < 0.22f || stats.shadowCrushRatio > 0.22f -> 0.20f
+            stats.meanLuma < 0.30f -> 0.14f
+            else -> 0.05f
         }
-        // Detail enhancement is deliberately restrained; sharpening clipped
-        // white regions only creates halos, not real texture.
-        val sharpBoost = if (faceCount > 0) 0.20f else 0.22f
-        val saturationBoost = if (faceCount > 0) 0.04f else 0.06f
+        // Preserve natural micro-texture. Sharpening cannot repair missed focus
+        // and should not create halos around foliage or flower petals.
+        val sharpBoost = if (faceCount > 0) 0.12f else 0.16f
+        val saturationBoost = if (faceCount > 0) 0.01f else 0.015f
 
         val merged = baseParams.copy(
             shadows = (baseParams.shadows + shadowLift).coerceIn(-1f, 1f),
