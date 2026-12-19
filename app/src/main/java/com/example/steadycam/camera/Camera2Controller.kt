@@ -269,10 +269,8 @@ class Camera2Controller(
         noiseMode?.let {
             extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it)
         }
-        extender.setCaptureRequestOption(
-            CaptureRequest.CONTROL_CAPTURE_INTENT,
-            CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
-        )
+        // Leave CONTROL_CAPTURE_INTENT to CameraX. Forcing STILL_CAPTURE on
+        // every request can interfere with its Zero-Shutter Lag repeating pipeline.
     }
 
     // Apply manual camera controls to the active camera.
