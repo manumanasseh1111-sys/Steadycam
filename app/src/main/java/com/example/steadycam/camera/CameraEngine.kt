@@ -892,19 +892,58 @@ class CameraEngine(
             )
         }
 
-        val camera = if (selectedRange != null) {
-            val sessionConfig = SessionConfig.Builder(
+        val camera = try {
+            if (selectedRange != null) {
+                val sessionConfig = SessionConfig.Builder(
+                    *activeUseCases.toTypedArray()
+                ).setFrameRateRange(selectedRange).build()
+                provider.bindToLifecycle(lifecycleOwner, selector, sessionConfig)
+            } else {
+                // Defensive fallback for unusual CameraX implementations that
+                // cannot report a supported range for this configuration.
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    *activeUseCases.toTypedArray()
+                )
+            }
+        } catch (bindError: Throwable) {
+            // Some camera HALs cannot combine a 4K preview with even a tiny YUV
+            // analysis output. Preserve 4K recording first, then fall back to the
+            // camera's native AE rather than failing the entire camera session.
+            if (!highResolutionVideo || imageAnalysis == null) throw bindError
+
+            Log.w(TAG, "4K + lightweight exposure analysis is unsupported; rebinding without analysis", bindError)
+            activeUseCases.remove(imageAnalysis)
+            val fallbackConfig = SessionConfig.Builder(
                 *activeUseCases.toTypedArray()
-            ).setFrameRateRange(selectedRange).build()
-            provider.bindToLifecycle(lifecycleOwner, selector, sessionConfig)
-        } else {
-            // Defensive fallback for unusual CameraX implementations that
-            // cannot report a supported range for this configuration.
-            provider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                *activeUseCases.toTypedArray()
+            ).build()
+            val fallbackRanges = runCatching {
+                cameraInfo.getSupportedFrameRateRanges(fallbackConfig)
+            }.getOrDefault(emptySet())
+            val safeRange = fallbackRanges.firstOrNull {
+                it.lower == sessionTargetFps && it.upper == sessionTargetFps
+            } ?: fallbackRanges.firstOrNull {
+                it.lower <= sessionTargetFps && it.upper >= sessionTargetFps
+            } ?: fallbackRanges.firstOrNull()
+            negotiatedFrameRateRange = safeRange
+            _events.tryEmit(
+                SteadyCamEvent.Warning(
+                    "This camera cannot combine 4K with AI metering. 4K is preserved; native auto exposure remains active."
+                )
             )
+            if (safeRange != null) {
+                val safeConfig = SessionConfig.Builder(
+                    *activeUseCases.toTypedArray()
+                ).setFrameRateRange(safeRange).build()
+                provider.bindToLifecycle(lifecycleOwner, selector, safeConfig)
+            } else {
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    *activeUseCases.toTypedArray()
+                )
+            }
         }
 
         boundCamera = camera
