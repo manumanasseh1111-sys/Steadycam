@@ -1075,12 +1075,11 @@ class MainActivity : AppCompatActivity() {
         )
 
         val lens = cameraEngine.getActiveLens()
+        // Display the selected recording preset. CameraX preview dimensions can
+        // be smaller than the native recorder output and must not rewrite the
+        // selected 4K label in the UI.
         val requestedSize = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
-        val resolvedSize = if (isVideo) {
-            cameraEngine.getBoundPreviewResolution() ?: requestedSize
-        } else {
-            requestedSize
-        }
+        val resolvedSize = requestedSize
         val longSide = maxOf(resolvedSize.width, resolvedSize.height)
         val shortSide = minOf(resolvedSize.width, resolvedSize.height)
         val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
@@ -1573,6 +1572,24 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecording() {
         val s = settingsManager.state.value
 
+        // A 4K selection must never be encoded from a lower-resolution preview.
+        // If CameraX negotiated less than UHD, route the capture to the device's
+        // real Camera2 MediaRecorder 4K30 output rather than silently upscaling.
+        if (s.targetFps == 30 && s.resolution ==
+            com.example.steadycam.core.VideoResolutionOption.UHD_4K
+        ) {
+            val lens = cameraEngine.getActiveLens()
+            val requested = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
+            val previewSize = cameraEngine.getBoundPreviewResolution()
+            val previewIsBelow4k = previewSize != null &&
+                previewSize.width.toLong() * previewSize.height <
+                    requested.width.toLong() * requested.height
+            if (previewIsBelow4k) {
+                startNative4k30Recording(s, lens)
+                return
+            }
+        }
+
         if (s.targetFps >= 60) {
             if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return
 
@@ -1785,10 +1802,135 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * Records true 4K30 directly from Camera2 when the CameraX preview stream
+     * has negotiated a smaller size. The viewfinder can stay lightweight, while
+     * MediaRecorder receives a separately advertised native 4K output surface.
+     *
+     * This direct path uses the camera's hardware OIS/EIS. GL-only effects such
+     * as Horizon-360, gyro processing, LUTs and live GPU enhancement are bypassed.
+     */
+    private fun startNative4k30Recording(
+        settings: CameraSettingsState,
+        lens: CameraLensInfo?
+    ) {
+        if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return
+        val activeLens = lens ?: run {
+            Toast.makeText(this, "No active camera is available for 4K recording.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (settings.stabilizationMode == StabilizationMode.HORIZON_LOCK ||
+            settings.stabilizationMode == StabilizationMode.HORIZON_LEVEL ||
+            settings.stabilizationMode == StabilizationMode.GYRO_CINEMATIC
+        ) {
+            Toast.makeText(
+                this,
+                "This camera's live preview is below 4K. True 4K30 uses the native recorder and cannot apply GL Horizon/Gyro stabilization. Switch to OIS or OFF to record native 4K.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val recordingSize = cameraEngine.getNative30FpsRecordingSize(settings)
+        val fpsRange = cameraEngine.getNative30FpsAeRange()
+        if (recordingSize == null || fpsRange == null) {
+            Toast.makeText(
+                this,
+                "The camera does not expose a native 4K MediaRecorder stream at 30 FPS. Recording was stopped instead of silently saving 1080p.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val displayRotation = when (windowManager.defaultDisplay.rotation) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val orientationHint =
+            (activeLens.sensorOrientationDeg - displayRotation + 360) % 360
+
+        nativeCamera2StartPending = true
+        cameraEngine.unbindCameraXForNativeCapture()
+
+        val startNativeRecording: (android.view.Surface?) -> Unit = { previewSurface ->
+            camera2ProCaptureEngine.startNativeVideoRecording(
+                cameraId = activeLens.logicalCameraId,
+                videoSize = recordingSize,
+                targetFps = 30,
+                previewSurface = previewSurface,
+                fpsRange = fpsRange,
+                orientationHintDegrees = orientationHint,
+                bitrateMbps = settings.videoBitrateMbps,
+                useHevc = settings.useHevc,
+                wantAudio = settings.recordAudio,
+                onStarted = { audioEnabled, encoderName, previewAttached ->
+                    nativeCamera2StartPending = false
+                    videoRecordingEngine.markExternalRecordingStarted(
+                        width = recordingSize.width,
+                        height = recordingSize.height,
+                        fps = 30,
+                        bitrateMbps = settings.videoBitrateMbps,
+                        audioEnabled = audioEnabled,
+                        encoderName = encoderName
+                    )
+                    val effectsNote = if (
+                        settings.selectedLutId != "none" ||
+                        settings.liveVideoEnhancementEnabled
+                    ) {
+                        " GL looks/live enhancement are bypassed in native 4K."
+                    } else ""
+                    val previewNote = if (previewAttached) {
+                        " Preview active."
+                    } else {
+                        " Preview paused for this recording."
+                    }
+                    Toast.makeText(
+                        this,
+                        "Native 4K 30 FPS recording started. Camera hardware stabilization is used.$effectsNote$previewNote",
+                        Toast.LENGTH_LONG
+                    ).show()
+                },
+                onError = { error ->
+                    runOnUiThread {
+                        nativeCamera2StartPending = false
+                        if (!isFinishing && !isDestroyed) {
+                            cameraEngine.bindCamera(
+                                this,
+                                settingsManager.state.value,
+                                targetCameraId = activeLens.cameraId
+                            )
+                            updateActiveLensMeta()
+                        }
+                        Toast.makeText(
+                            this,
+                            "Native 4K30 start failed: ${error.localizedMessage}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            )
+        }
+
+        val previewOutputSize = cameraEngine.getNative30FpsPreviewSize()
+        if (previewOutputSize != null) {
+            graphicsEngine.prepareNativeCamera2PreviewSurface(
+                size = previewOutputSize,
+                rotationDegrees = orientationHint
+            ) { surfaceResult ->
+                startNativeRecording(surfaceResult.getOrNull())
+            }
+        } else {
+            startNativeRecording(null)
+        }
+    }
+
     private fun stopVideoRecording() {
         if (camera2ProCaptureEngine.isRecording) {
             videoRecordingEngine.markExternalRecordingFinalizing()
-            camera2ProCaptureEngine.stop60FpsRecording { result ->
+            camera2ProCaptureEngine.stopNativeVideoRecording { result ->
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         cameraEngine.bindCamera(
