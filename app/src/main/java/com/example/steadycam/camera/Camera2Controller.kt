@@ -283,6 +283,13 @@ class Camera2Controller(
         runCatching {
             camera.cameraControl.applyCamera2Interop {
 
+                // Keep Camera2's individual AE controls active. CONTROL_AE_MODE
+                // is ignored unless the overall control mode is AUTO.
+                setCaptureRequestOption(
+                    CaptureRequest.CONTROL_MODE,
+                    CameraMetadata.CONTROL_MODE_AUTO
+                )
+
                 // ISO and shutter speed
                 if (
                     state.isAutoExposure ||
