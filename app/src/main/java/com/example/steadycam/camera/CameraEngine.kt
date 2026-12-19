@@ -63,6 +63,8 @@ class CameraEngine(
 
     // Keep Camera2 AE-mode changes and CameraX EV requests in a single ordered path.
     private val liveControlsMutex = Mutex()
+    // CameraX allows only one outstanding EV request; wait for convergence before the next.
+    private var exposureRequestPending = false
 
     private val _capabilityReport =
         MutableStateFlow<DeviceCapabilityReport?>(null)
@@ -1137,31 +1139,41 @@ class CameraEngine(
             manualControlsEngine.update { it.copy(evIndex = appliedIndex) }
         }
 
+        if (exposureRequestPending) {
+            Log.d(TAG, "Deferring EV request ($source); previous target is still converging")
+            return
+        }
+
         val future = runCatching {
             cam.cameraControl.setExposureCompensationIndex(appliedIndex)
         }.getOrElse { error ->
             Log.e(TAG, "Unable to submit AE EV request ($source)", error)
             return
         }
+        exposureRequestPending = true
 
         future.addListener({
-            runCatching { future.get() }
-                .onSuccess { reachedIndex ->
-                    val live = cam.cameraInfo.exposureState
-                    Log.i(
-                        TAG,
-                        "AE EV reached: source=$source requested=$appliedIndex " +
-                            "reached=$reachedIndex current=${live.exposureCompensationIndex} " +
-                            "range=${live.exposureCompensationRange}"
-                    )
-                }
-                .onFailure { error ->
-                    Log.w(
-                        TAG,
-                        "AE EV request did not complete: source=$source target=$appliedIndex",
-                        error
-                    )
-                }
+            try {
+                runCatching { future.get() }
+                    .onSuccess { reachedIndex ->
+                        val live = cam.cameraInfo.exposureState
+                        Log.i(
+                            TAG,
+                            "AE EV reached: source=$source requested=$appliedIndex " +
+                                "reached=$reachedIndex current=${live.exposureCompensationIndex} " +
+                                "range=${live.exposureCompensationRange}"
+                        )
+                    }
+                    .onFailure { error ->
+                        Log.w(
+                            TAG,
+                            "AE EV request did not complete: source=$source target=$appliedIndex",
+                            error
+                        )
+                    }
+            } finally {
+                exposureRequestPending = false
+            }
         }, ContextCompat.getMainExecutor(context))
     }
 
