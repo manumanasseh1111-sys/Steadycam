@@ -1,5 +1,8 @@
 package com.example.steadycam.camera
 
+import android.annotation.SuppressLint
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.ImageFormat
@@ -14,6 +17,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
+import androidx.core.content.ContextCompat
 import android.util.Range
 import android.util.Rational
 import android.util.Size
@@ -52,7 +56,19 @@ class CameraCapabilitiesDetector(private val context: Context) {
         )
     }
 
+    @SuppressLint("MissingPermission")
     private fun detectCameraLenses(): List<CameraLensInfo> {
+        // Lens enumeration uses CameraManager APIs protected by CAMERA permission.
+        // The app can reach this during startup before the permission dialog has
+        // been accepted, so return an empty capability list until it is granted.
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val result = mutableListOf<CameraLensInfo>()
         val logicalPhysicalPairs = mutableListOf<Pair<String, String>>()
