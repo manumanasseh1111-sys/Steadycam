@@ -216,9 +216,7 @@ class MainActivity : AppCompatActivity() {
         performanceManager.setProfile(initSettings.performanceProfile)
         stabilizationEngine.mode = initSettings.stabilizationMode
         stabilizationEngine.strength = initSettings.stabilizationStrength
-        aiEngine.trackingEnabled = initSettings.aiTrackingEnabled
-        aiEngine.histogramEnabled = initSettings.showHistogram
-        aiEngine.exposureAssistEnabled = initSettings.aiAutoExposureAssist
+        syncAiCapturePipeline(initSettings)
         graphicsEngine.setLut(lutManager.getLutById(initSettings.selectedLutId))
         colorGradeParams = colorGradeParams.copy(
             beforeAfterCompare = initSettings.beforeAfterCompare,
@@ -846,6 +844,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 launch {
                     settingsManager.state.collect { s ->
+                        syncAiCapturePipeline(s)
                         renderSettingsUi(s)
                     }
                 }
@@ -920,7 +919,8 @@ class MainActivity : AppCompatActivity() {
                         if (settingsManager.state.value.showDevPerfHud) {
                             binding.tvDevPerfStats.text = buildString {
                                 appendLine("Preview: ${m.previewFps} FPS | Rec: ${m.recordingFps} FPS (Drop ${m.droppedFrames})")
-                                appendLine("GPU: ${m.gpuFrameTimeMs} ms | AI: ${m.aiInferenceTimeMs} ms (int ${m.adaptiveAiIntervalMs}ms)")
+                                appendLine("GPU: ${m.gpuFrameTimeMs} ms | Meter: ${m.exposureAnalysisTimeMs} ms | ML: ${m.aiInferenceTimeMs} ms")
+                                appendLine("AI interval: ${m.adaptiveAiIntervalMs} ms | Exposure assist: ${settingsManager.state.value.aiAutoExposureAssist}")
                                 appendLine("CPU: ${m.cpuUsagePercent}% | Heap: ${m.usedMemoryMb}/${m.maxMemoryMb} MB")
                                 appendLine("Thermal: ${m.thermalLevel.label} | ${m.activeResolution} @ ${m.activeBitrateMbps}M")
                                 append("Profile: ${m.activeProfile.displayName} | Sharp=${m.adaptiveSharpenEnabled}")
@@ -1036,6 +1036,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
         performanceManager.setProfile(s.performanceProfile)
+    }
+
+    /**
+     * Keep scene exposure metering alive at low cost in UHD30 sessions.
+     * ML subject detection is intentionally skipped at 4K to protect thermal headroom.
+     */
+    private fun syncAiCapturePipeline(settings: CameraSettingsState) {
+        aiEngine.trackingEnabled = settings.aiTrackingEnabled
+        aiEngine.histogramEnabled = settings.showHistogram
+        aiEngine.exposureAssistEnabled = settings.aiAutoExposureAssist
+
+        val isUhdVideo = settings.captureMode == CaptureMode.VIDEO &&
+            settings.resolution.width.toLong() * settings.resolution.height >= 3840L * 2160L
+        aiEngine.exposureOnlyMode = isUhdVideo && settings.aiAutoExposureAssist
     }
 
     private fun renderManualUi(m: com.example.steadycam.camera.ManualControlsState) {
@@ -1172,9 +1186,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         settingsManager.update { it.copy(captureMode = mode) }
+        val updatedSettings = settingsManager.state.value
+        syncAiCapturePipeline(updatedSettings)
         // Rebind so video mode can drop the still-capture stream and use
-        // a lighter repeating-session configuration for high frame rates.
-        cameraEngine.bindCamera(this, settingsManager.state.value)
+        // the lightweight 4K exposure meter when UHD recording is selected.
+        cameraEngine.bindCamera(this, updatedSettings)
         updateActiveLensMeta()
         cameraEngine.applyManualControlsNow(settingsManager.state.value)
     }
@@ -1800,7 +1816,9 @@ class MainActivity : AppCompatActivity() {
             maximumResolutionJpegAvailable = cameraEngine.hasNative48MpJpegCapture(),
             fullSensorRawJpegAvailable = cameraEngine.isFullSensorRawJpegAvailable(),
             onRebindRequested = {
-                cameraEngine.bindCamera(this, settingsManager.state.value)
+                val updatedSettings = settingsManager.state.value
+                syncAiCapturePipeline(updatedSettings)
+                cameraEngine.bindCamera(this, updatedSettings)
                 updateActiveLensMeta()
             }
         )
@@ -1825,6 +1843,7 @@ class MainActivity : AppCompatActivity() {
         val capabilityReport = cameraEngine.initializeCapabilities()
         rebuildStabModeButtons()
         val startupSettings = settingsManager.state.value
+        syncAiCapturePipeline(startupSettings)
         var startupCameraId = cameraEngine.activeCameraId.value
         var startupZoom: Float? = null
         if (startupSettings.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
