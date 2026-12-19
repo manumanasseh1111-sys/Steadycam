@@ -44,39 +44,44 @@ class ImageEnhancementEngine {
 
     fun analyzeAndEnhanceParams(
         bitmap: Bitmap,
-        baseParams: ColorGradeParams
+        baseParams: ColorGradeParams,
+        runSemanticModels: Boolean = false
     ): EnhancementAnalysis {
         // 1. Subsample scene luminance for dynamic range & exposure evaluation
         val stats = analyzeLuminanceStats(bitmap)
 
-        // 2. Run ML Kit Segmentation + Face Detection on a downscaled proxy for speed
-        val proxy = createDownscaledProxy(bitmap, 512)
+        // Semantic ML is optional. The Balanced profile uses the much faster
+        // full-resolution luminance analysis path; human-only segmentation and
+        // face models run only when the user explicitly selects Maximum Quality.
         var maskBitmap: Bitmap? = null
         var faceCount = 0
 
-        try {
-            val input = InputImage.fromBitmap(proxy, 0)
-            val segTask = segmenter.process(input)
-            val faceTask = faceDetector.process(input)
-            Tasks.await(Tasks.whenAllComplete(segTask, faceTask), 1500, TimeUnit.MILLISECONDS)
+        if (runSemanticModels) {
+            val proxy = createDownscaledProxy(bitmap, 512)
+            try {
+                val input = InputImage.fromBitmap(proxy, 0)
+                val segTask = segmenter.process(input)
+                val faceTask = faceDetector.process(input)
+                Tasks.await(Tasks.whenAllComplete(segTask, faceTask), 1500, TimeUnit.MILLISECONDS)
 
-            if (faceTask.isSuccessful) {
-                faceCount = faceTask.result?.size ?: 0
-            }
-            if (segTask.isSuccessful) {
-                val segMask = segTask.result
-                if (segMask != null) {
-                    maskBitmap = segmentationBufferToMaskBitmap(
-                        segMask.buffer,
-                        segMask.width,
-                        segMask.height
-                    )
+                if (faceTask.isSuccessful) {
+                    faceCount = faceTask.result?.size ?: 0
                 }
+                if (segTask.isSuccessful) {
+                    val segMask = segTask.result
+                    if (segMask != null) {
+                        maskBitmap = segmentationBufferToMaskBitmap(
+                            segMask.buffer,
+                            segMask.width,
+                            segMask.height
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "AI enhancement ML pass fallback to luminance-only", t)
+            } finally {
+                if (proxy !== bitmap) proxy.recycle()
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "AI enhancement ML pass fallback to luminance-only", t)
-        } finally {
-            if (proxy !== bitmap) proxy.recycle()
         }
 
         // Scene-lighting profile: protect genuinely clipped highlights first,
