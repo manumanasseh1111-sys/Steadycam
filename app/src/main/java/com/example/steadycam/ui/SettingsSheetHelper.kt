@@ -1,5 +1,7 @@
 package com.example.steadycam.ui
 
+import com.example.steadycam.core.CaptureOutputValidation
+
 import android.app.AlertDialog
 import android.content.Context
 import android.util.Size
@@ -70,20 +72,19 @@ object SettingsSheetHelper {
             area in 9_000_000L..16_000_000L
         }
         val largestPhotoSize = photoSizes.maxByOrNull { it.width.toLong() * it.height }
-        val standardJpeg48 = (largestPhotoSize?.width?.toLong() ?: 0L) *
-            (largestPhotoSize?.height?.toLong() ?: 0L) >= 44_000_000L
+        val standardJpeg48 = largestPhotoSize?.let {
+            CaptureOutputValidation.is48Mp(it.width, it.height)
+        } == true
         val maxPixelMode48 = activeLens?.maximumResolutionPhotoSizes.orEmpty().any {
-            it.width.toLong() * it.height >= 44_000_000L
+            CaptureOutputValidation.is48Mp(it.width, it.height)
         }
-        val supports48mp = standardJpeg48 || maximumResolutionJpegAvailable
+        val supports48mp = activeLens?.isFront != true && (standardJpeg48 || maximumResolutionJpegAvailable)
 
         rb12mp.text = if (supports12mp) "12 MP" else "Max available"
         rb12mp.isEnabled = photoSizes.isNotEmpty()
         rb48mp.text = when {
-            maximumResolutionJpegAvailable && fullSensorRawJpegAvailable ->
-                "48 MP (Maximum-resolution RAW+JPEG)"
-            maximumResolutionJpegAvailable -> "48 MP (Maximum-resolution JPEG)"
-            standardJpeg48 -> "48 MP (JPEG)"
+            maximumResolutionJpegAvailable -> "48 MP (Native Camera2 JPEG)"
+            standardJpeg48 -> "48 MP (Camera2 JPEG)"
             maxPixelMode48 -> "48 MP (Unavailable: JPEG session unsupported)"
             else -> "48 MP (Unavailable)"
         }
@@ -100,6 +101,13 @@ object SettingsSheetHelper {
         val rb4k = view.findViewById<RadioButton>(R.id.rb4k)
         val rb1080 = view.findViewById<RadioButton>(R.id.rb1080p)
         val rb720 = view.findViewById<RadioButton>(R.id.rb720p)
+        // Prefer a direct Camera2 recorder stream when one exists. If the HAL
+        // exposes 60 FPS only for the CameraX SurfaceTexture preview, SteadyCam
+        // can encode those frames through its GL/MediaCodec path instead.
+        val recorder60Sizes = activeLens?.supported60FpsRecordingSizes.orEmpty()
+        val preview60Sizes = activeLens?.supported60FpsSizes.orEmpty()
+        val useCameraX60Fallback = recorder60Sizes.isEmpty() && preview60Sizes.isNotEmpty()
+        val camera60Sizes = if (recorder60Sizes.isNotEmpty()) recorder60Sizes else preview60Sizes
 
         val encoderCan4k = when {
             current.useHevc && current.targetFps >= 60 ->
@@ -112,7 +120,10 @@ object SettingsSheetHelper {
                 report?.encoder?.avcSupports4k30 == true
         }
         val cameraCan4kAtSelectedFps = if (current.targetFps >= 60) {
-            activeLens?.supports4k60Fps == true
+            camera60Sizes.any {
+                maxOf(it.width, it.height) >= 3840 &&
+                    minOf(it.width, it.height) >= 2160
+            }
         } else {
             activeLens?.supports4k == true
         }
@@ -135,7 +146,7 @@ object SettingsSheetHelper {
         val rgFps = view.findViewById<RadioGroup>(R.id.rgFps)
         val rb30 = view.findViewById<RadioButton>(R.id.rb30fps)
         val rb60 = view.findViewById<RadioButton>(R.id.rb60fps)
-        val sixtyFpsSizes = activeLens?.supported60FpsSizes.orEmpty().filter { size ->
+        val sixtyFpsSizes = camera60Sizes.filter { size ->
             val longSide = maxOf(size.width, size.height)
             val shortSide = minOf(size.width, size.height)
             val is4k = longSide >= 3840 && shortSide >= 2160
@@ -157,11 +168,10 @@ object SettingsSheetHelper {
         val any60Fps = sixtyFpsSizes.isNotEmpty()
         val selectedResolution = current.resolution
         val requestedSize = Size(selectedResolution.width, selectedResolution.height)
-        val resolvedCurrentSize = resolveRequestedStreamSize(activeLens, requestedSize)
-        val can60AtCurrentResolution =
-            resolvedCurrentSize != null && sixtyFpsSizes.any {
-                it.width == resolvedCurrentSize.width && it.height == resolvedCurrentSize.height
-            }
+        val can60AtCurrentResolution = sixtyFpsSizes.any {
+            (it.width == requestedSize.width && it.height == requestedSize.height) ||
+                (it.width == requestedSize.height && it.height == requestedSize.width)
+        }
 
         val hasFixed60AeRange = activeLens?.supportedFpsRanges.orEmpty().any {
             it.lower == 60 && it.upper == 60
@@ -174,19 +184,22 @@ object SettingsSheetHelper {
             val limits = rangeText.split('-').mapNotNull { it.toIntOrNull() }
             limits.size == 2 && limits[0] <= 60 && limits[1] >= 60
         }
+        val hasNativeAe60Range = hasFixed60AeRange || hasAdaptive60AeRange
         rb60.text = when {
-            can60AtCurrentResolution && hasFixed60AeRange -> "60 FPS"
-            can60AtCurrentResolution && hasAdaptive60AeRange -> "Up to 60 FPS (adaptive exposure)"
-            can60AtCurrentResolution -> "60 FPS"
-            any60Fps -> "60 FPS (auto lower resolution)"
-            constrainedSessionHas60 -> "60 FPS (requires a different recording pipeline)"
+            can60AtCurrentResolution && hasFixed60AeRange ->
+                if (useCameraX60Fallback) "CameraX/GL 60 FPS" else "Native 60 FPS"
+            can60AtCurrentResolution && hasAdaptive60AeRange ->
+                if (useCameraX60Fallback) "CameraX/GL 60 FPS (adaptive exposure)" else "Up to 60 FPS (adaptive exposure)"
+            any60Fps && hasNativeAe60Range ->
+                if (useCameraX60Fallback) "60 FPS (CameraX/GL, lower resolution)" else "60 FPS (auto lower resolution)"
+            constrainedSessionHas60 -> "60 FPS (high-speed session only; not enabled)"
             else -> "60 FPS (not exposed by Camera2)"
         }
-        // Do not enable a constrained-only mode: this app's current recording
-        // path uses a Preview + OpenGL + MediaCodec session, not CameraX VideoCapture's
-        // HighSpeedVideoSessionConfig. Enabling it here would only label 30 FPS as 60.
-        rb60.isEnabled = any60Fps
-        if (current.targetFps == 60 && any60Fps) rb60.isChecked = true else rb30.isChecked = true
+        // Enable only when a 60-FPS encoder-compatible stream and a Camera2 AE range
+        // are both advertised. MainActivity verifies the negotiated CameraX range
+        // again before allowing the GL fallback to record at 60 FPS.
+        rb60.isEnabled = any60Fps && hasNativeAe60Range
+        if (current.targetFps == 60 && rb60.isEnabled) rb60.isChecked = true else rb30.isChecked = true
 
         val switchHevc = view.findViewById<SwitchMaterial>(R.id.switchHevc)
         switchHevc.isEnabled = report?.encoder?.hevcSupported == true
@@ -368,7 +381,7 @@ object SettingsSheetHelper {
                 appendLine("Active Camera [${lens.label}] HW=${lens.hardwareLevelLabel}")
                 appendLine("  ManualSensor=${lens.supportsManualSensor}, ManualWB=${lens.supportsManualPostProcessing}, MF=${lens.supportsManualFocus}")
                 appendLine("  OIS=${lens.supportsOis}, DeviceEIS=${lens.supportsDeviceEis}, 4K=${lens.supports4k}, 60fps=${lens.supports60Fps}")
-                appendLine("  Maximum-resolution JPEG=${maximumResolutionJpegAvailable}, RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
+                appendLine("  Native Camera2 48 MP JPEG=${maximumResolutionJpegAvailable}, RAW=${lens.supportsRawCapture}, CameraX RAW+JPEG=${fullSensorRawJpegAvailable}")
                 appendLine("  AF modes=${lens.supportedAfModes}, AE anti-banding=${lens.supportedAntibandingModes}")
                 appendLine("  Edge modes=${lens.supportedEdgeModes}, Noise reduction modes=${lens.supportedNoiseReductionModes}")
                 val has60AeRange = lens.supportedFpsRanges.any {
@@ -380,12 +393,15 @@ object SettingsSheetHelper {
                 val fpsAvailabilityDetail = when {
                     !has60AeRange -> "Camera2 does not expose an AE range that includes 60 FPS"
                     !hasFixed60AeRange -> "Adaptive 60 FPS range exposed; AE may lower FPS in dim scenes"
-                    lens.supported60FpsSizes.isEmpty() -> "No CameraX PRIVATE stream passed 60 FPS frame-duration checks"
-                    else -> "Fixed 60 FPS available on stream sizes listed below"
+                    lens.supported60FpsRecordingSizes.isNotEmpty() ->
+                        "Camera2 MediaRecorder output streams exposed; fixed or adaptive 60 FPS AE range will be selected"
+                    lens.supported60FpsSizes.isEmpty() -> "No 60 FPS preview or recorder stream passed frame-duration checks"
+                    else -> "60 FPS preview stream sizes listed below"
                 }
                 appendLine("  60 FPS status: $fpsAvailabilityDetail")
                 appendLine("  AE FPS ranges=${lens.supportedFpsRanges}")
-                appendLine("  60 FPS stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
+                appendLine("  60 FPS preview stream sizes=${lens.supported60FpsSizes.joinToString { "${it.width}x${it.height}" }}")
+                appendLine("  60 FPS recorder stream sizes=${lens.supported60FpsRecordingSizes.joinToString { "${it.width}x${it.height}" }}")
                 appendLine("  Constrained high-speed modes=${lens.constrainedHighSpeedVideoModes.joinToString()}")
                 appendLine("  JPEG sizes=${lens.supportedPhotoSizes.joinToString { size ->
                     val mp = size.width.toLong() * size.height / 1_000_000.0

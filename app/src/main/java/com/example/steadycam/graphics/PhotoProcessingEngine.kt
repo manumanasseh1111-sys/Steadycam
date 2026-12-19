@@ -116,7 +116,6 @@ class PhotoProcessingEngine {
             )
 
             GLES30.glViewport(0, 0, w, h)
-            GLES30.glUseProgram(program)
 
             val quad: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
                 .order(ByteOrder.nativeOrder())
@@ -186,8 +185,8 @@ class PhotoProcessingEngine {
             GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uCompareEnabled"), 0)
 
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-            GLES30.glFinish()
-
+            // glReadPixels below already waits for the rendered pixels. A preceding
+            // glFinish adds a second full GPU stall without improving correctness.
             val pixelBuf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
             GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuf)
             pixelBuf.rewind()

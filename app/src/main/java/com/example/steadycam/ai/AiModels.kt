@@ -39,8 +39,11 @@ data class SceneExposureAdvice(
     val meanLuma: Float = 0.5f,
     val highlightClipRatio: Float = 0f,
     val shadowCrushRatio: Float = 0f,
+    /** Legacy bounded AE-index suggestion retained for diagnostics. */
     val suggestedEvDelta: Int = 0,
-    val hintLabel: String = "Balanced"
+    val hintLabel: String = "Balanced",
+    /** Incremental EV correction for the current frame; add it to the camera's current AE index. */
+    val suggestedEvStops: Float = 0f
 )
 
 data class AiFrameResult(
@@ -57,11 +60,21 @@ data class AiFrameResult(
         if (other !is AiFrameResult) return false
         return subjects == other.subjects &&
             lockedSubject == other.lockedSubject &&
+            histogramBins.contentEquals(other.histogramBins) &&
+            exposureAdvice == other.exposureAdvice &&
             inferenceTimeMs == other.inferenceTimeMs &&
-            modelHealthy == other.modelHealthy
+            modelHealthy == other.modelHealthy &&
+            statusNote == other.statusNote
     }
 
     override fun hashCode(): Int {
-        return subjects.hashCode() * 31 + (lockedSubject?.hashCode() ?: 0)
+        var result = subjects.hashCode()
+        result = 31 * result + (lockedSubject?.hashCode() ?: 0)
+        result = 31 * result + histogramBins.contentHashCode()
+        result = 31 * result + exposureAdvice.hashCode()
+        result = 31 * result + inferenceTimeMs.hashCode()
+        result = 31 * result + modelHealthy.hashCode()
+        result = 31 * result + statusNote.hashCode()
+        return result
     }
 }

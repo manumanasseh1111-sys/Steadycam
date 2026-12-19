@@ -19,6 +19,9 @@ import com.example.steadycam.graphics.PhotoProcessingEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
@@ -30,7 +33,8 @@ data class PhotoCaptureResult(
     val aiEnhanced: Boolean,
     val capturedWidth: Int,
     val capturedHeight: Int,
-    val rawDngUri: Uri? = null
+    val rawDngUri: Uri? = null,
+    val processingPending: Boolean = false
 )
 
 /**
@@ -46,6 +50,10 @@ class PhotoCaptureEngine(
     private val ioScope: CoroutineScope
 ) {
 
+    // Large bitmap/GPU enhancement jobs are serialized so consecutive shutter
+    // presses cannot start several 12 MP GL pipelines and exhaust memory.
+    private val processingMutex = Mutex()
+
     fun capturePhoto(
         imageCapture: ImageCapture,
         executor: Executor,
@@ -54,6 +62,8 @@ class PhotoCaptureEngine(
         aiEnhanceEnabled: Boolean,
         isFrontCamera: Boolean,
         captureRawJpegPair: Boolean = false,
+        allowSemanticAi: Boolean = false,
+        onProcessingComplete: ((Result<Uri?>) -> Unit)? = null,
         onComplete: (Result<PhotoCaptureResult>) -> Unit
     ) {
         if (captureRawJpegPair) {
@@ -75,6 +85,8 @@ class PhotoCaptureEngine(
                         capturedWidth = if (rotationDeg % 180 != 0) image.height else image.width
                         capturedHeight = if (rotationDeg % 180 != 0) image.width else image.height
                     } finally {
+                        // Return the CameraX buffer immediately. Do not hold the
+                        // camera pipeline while AI or OpenGL post-processing runs.
                         image.close()
                     }
 
@@ -82,58 +94,86 @@ class PhotoCaptureEngine(
                         var workBitmap: Bitmap? = null
                         var aiSubjectMask: Bitmap? = null
                         var aiEnhanceAmount = 0f
+                        var processedBitmap: Bitmap? = null
+                        var initialResultDelivered = false
+
                         try {
                             val timestamp = System.currentTimeMillis()
                             val needsColorGrade = activeLut != null || !colorParams.isIdentity()
                             val needsProcessing = needsColorGrade || aiEnhanceEnabled
 
-                            // Keep the rear-camera original as the exact JPEG produced
-                            // by CameraX. Decoding and recompressing it again softens detail.
+                            // Persist the sensor JPEG first. The shutter callback can
+                            // complete as soon as the untouched original is safely saved.
                             val originalUri = if (!isFrontCamera) {
-                                galleryManager.savePhotoJpegBytes(
-                                    jpegBytes = jpegBytes,
-                                    displayName = "SC_ORIG_$timestamp.jpg",
-                                    orientationDegrees = rotationDeg
-                                )
+                                withContext(Dispatchers.IO) {
+                                    galleryManager.savePhotoJpegBytes(
+                                        jpegBytes = jpegBytes,
+                                        displayName = "SC_ORIG_$timestamp.jpg",
+                                        orientationDegrees = rotationDeg
+                                    ) ?: error("Unable to save original JPEG")
+                                }
                             } else {
-                                null
-                            }
-
-                            // Decode only when processing is requested, or when the
-                            // front-camera image must be mirrored for the saved original.
-                            if (needsProcessing || isFrontCamera) {
                                 val bitmapRaw = BitmapFactory.decodeByteArray(
-                                    jpegBytes,
-                                    0,
-                                    jpegBytes.size
+                                    jpegBytes, 0, jpegBytes.size
                                 ) ?: error("Failed to decode captured JPEG")
                                 workBitmap = rotateAndMirrorIfNeeded(
                                     bitmapRaw,
                                     rotationDeg,
-                                    isFrontCamera
+                                    mirrorHorizontal = true
                                 )
                                 if (workBitmap !== bitmapRaw) bitmapRaw.recycle()
+
+                                withContext(Dispatchers.IO) {
+                                    galleryManager.savePhotoBitmap(
+                                        bitmap = workBitmap ?: error("Front-camera original unavailable"),
+                                        displayName = "SC_ORIG_$timestamp.jpg",
+                                        isProcessedVersion = false,
+                                        lutTitle = null
+                                    ) ?: error("Unable to save front-camera original")
+                                }
                             }
 
-                            val finalOriginalUri = if (isFrontCamera) {
-                                galleryManager.savePhotoBitmap(
-                                    bitmap = workBitmap ?: error("Front-camera bitmap unavailable"),
-                                    displayName = "SC_ORIG_$timestamp.jpg",
-                                    isProcessedVersion = false,
-                                    lutTitle = null
+                            onComplete(
+                                Result.success(
+                                    PhotoCaptureResult(
+                                        originalUri = originalUri,
+                                        processedUri = null,
+                                        wasProcessed = false,
+                                        aiEnhanced = false,
+                                        capturedWidth = capturedWidth,
+                                        capturedHeight = capturedHeight,
+                                        processingPending = needsProcessing
+                                    )
                                 )
-                            } else {
-                                originalUri
-                            }
+                            )
+                            initialResultDelivered = true
 
-                            var processedUri: Uri? = null
-                            if (needsProcessing) {
+                            if (!needsProcessing) return@launch
+
+                            // Heavy semantic AI + full-resolution GL processing happens
+                            // after the original is saved and the shutter is released.
+                            processingMutex.withLock {
+                                if (workBitmap == null) {
+                                    workBitmap = BitmapFactory.decodeByteArray(
+                                        jpegBytes, 0, jpegBytes.size
+                                    ) ?: error("Failed to decode captured JPEG for enhancement")
+                                    workBitmap = rotateAndMirrorIfNeeded(
+                                        workBitmap!!,
+                                        rotationDeg,
+                                        mirrorHorizontal = false
+                                    ).also { rotated ->
+                                        if (rotated !== workBitmap) workBitmap?.recycle()
+                                    }
+                                }
+
                                 val sourceBitmap = workBitmap
                                     ?: error("Photo bitmap unavailable for processing")
+
                                 val enhancedParams = if (aiEnhanceEnabled) {
                                     val analysis = imageEnhancementEngine.analyzeAndEnhanceParams(
                                         sourceBitmap,
-                                        colorParams
+                                        colorParams,
+                                        runSemanticModels = allowSemanticAi
                                     )
                                     aiSubjectMask = analysis.subjectMask
                                     aiEnhanceAmount = analysis.aiEnhanceAmount
@@ -142,7 +182,7 @@ class PhotoCaptureEngine(
                                     colorParams
                                 }
 
-                                val processedBitmap = photoProcessingEngine.processBitmap(
+                                processedBitmap = photoProcessingEngine.processBitmap(
                                     source = sourceBitmap,
                                     lut = activeLut,
                                     params = enhancedParams,
@@ -158,38 +198,35 @@ class PhotoCaptureEngine(
                                     }
                                 }.ifBlank { "GRADED" }
 
-                                processedUri = galleryManager.savePhotoBitmap(
-                                    bitmap = processedBitmap,
-                                    displayName = "SC_PRO_${timestamp}_$tag.jpg",
-                                    isProcessedVersion = true,
-                                    lutTitle = activeLut?.title ?: if (aiEnhanceEnabled) "AI Enhanced" else "Graded"
-                                )
-                                if (processedBitmap !== sourceBitmap) processedBitmap.recycle()
+                                val processedUri = withContext(Dispatchers.IO) {
+                                    galleryManager.savePhotoBitmap(
+                                        bitmap = processedBitmap
+                                            ?: error("Processed bitmap unavailable"),
+                                        displayName = "SC_PRO_${timestamp}_$tag.jpg",
+                                        isProcessedVersion = true,
+                                        lutTitle = activeLut?.title
+                                            ?: if (aiEnhanceEnabled) "AI Enhanced" else "Graded"
+                                    ) ?: error("Unable to save processed photo")
+                                }
+
+                                processedBitmap?.recycle()
+                                processedBitmap = null
                                 aiSubjectMask?.recycle()
                                 aiSubjectMask = null
+
+                                onProcessingComplete?.invoke(Result.success(processedUri))
                             }
-
-                            workBitmap?.recycle()
-                            workBitmap = null
-
-                            onComplete(
-                                Result.success(
-                                    PhotoCaptureResult(
-                                        originalUri = finalOriginalUri,
-                                        processedUri = processedUri,
-                                        wasProcessed = needsProcessing,
-                                        aiEnhanced = aiEnhanceEnabled,
-                                        capturedWidth = capturedWidth,
-                                        capturedHeight = capturedHeight
-                                    )
-                                )
-                            )
                         } catch (t: Throwable) {
-                            aiSubjectMask?.recycle()
-                            aiSubjectMask = null
-                            workBitmap?.recycle()
                             Log.e(TAG, "Photo processing failed", t)
-                            onComplete(Result.failure(t))
+                            if (initialResultDelivered) {
+                                onProcessingComplete?.invoke(Result.failure(t))
+                            } else {
+                                onComplete(Result.failure(t))
+                            }
+                        } finally {
+                            processedBitmap?.recycle()
+                            aiSubjectMask?.recycle()
+                            workBitmap?.recycle()
                         }
                     }
                 }

@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -49,6 +50,10 @@ class AIEngine(
 
     @Volatile
     var exposureAssistEnabled: Boolean = true
+
+    /** In 4K30, skip costly detector models but keep the low-resolution exposure meter live. */
+    @Volatile
+    var exposureOnlyMode: Boolean = false
 
     @Volatile
     var isFrontCamera: Boolean = false
@@ -102,18 +107,22 @@ class AIEngine(
         val interval = performanceManager.getEffectiveAiIntervalMs()
 
         // Always compute quick Y-plane histogram if requested, even between ML ticks
-        val shouldRunMl = trackingEnabled && !modelInitFailed &&
+        val shouldRunMl = trackingEnabled && !exposureOnlyMode && !modelInitFailed &&
             (nowMs - lastAnalysisWallMs >= interval) && isBusy.compareAndSet(false, true)
 
         if (!shouldRunMl) {
-            if (histogramEnabled || exposureAssistEnabled) {
-                val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
-                val cur = _results.value
-                _results.value = cur.copy(
-                    histogramBins = if (histogramEnabled) bins else cur.histogramBins,
-                    exposureAdvice = advice
-                )
-            }
+            // Keep scene-metering data fresh even when automatic exposure feedback
+            // is switched off. The one-tap Auto button still needs the latest frame.
+            val (bins, advice) = measureExposure(imageProxy)
+            val cur = _results.value
+            _results.value = cur.copy(
+                subjects = if (exposureOnlyMode) emptyList() else cur.subjects,
+                lockedSubject = if (exposureOnlyMode) null else cur.lockedSubject,
+                histogramBins = if (histogramEnabled) bins else cur.histogramBins,
+                exposureAdvice = advice,
+                inferenceTimeMs = if (exposureOnlyMode) 0f else cur.inferenceTimeMs,
+                statusNote = if (exposureOnlyMode) "4K exposure meter" else cur.statusNote
+            )
             imageProxy.close()
             return
         }
@@ -132,7 +141,7 @@ class AIEngine(
         val rotatedW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
         val rotatedH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
 
-        val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
+        val (bins, advice) = measureExposure(imageProxy)
 
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
         val objTask = objectDetector!!.process(inputImage)
@@ -247,33 +256,54 @@ class AIEngine(
         }
     }
 
+    private fun measureExposure(proxy: ImageProxy): Pair<IntArray, SceneExposureAdvice> {
+        val startedNs = System.nanoTime()
+        val result = computeYPlaneHistogramAndAdvice(proxy)
+        performanceManager.onExposureAnalysisCompleted(System.nanoTime() - startedNs)
+        return result
+    }
+
     private fun computeYPlaneHistogramAndAdvice(proxy: ImageProxy): Pair<IntArray, SceneExposureAdvice> {
         val bins = IntArray(64)
         val plane = proxy.planes.firstOrNull() ?: return bins to SceneExposureAdvice()
         val buf = plane.buffer.duplicate()
         buf.rewind()
         val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride.coerceAtLeast(1)
         val w = proxy.width
         val h = proxy.height
 
         var totalSamples = 0
         var sumLuma = 0L
         var clippedHigh = 0
+        var brightHigh = 0
         var crushedLow = 0
+
+        // The centre carries extra weight because it is usually where the subject
+        // is framed. This avoids letting a large bright sky dominate the meter.
+        val centerLeft = (w * 0.20f).toInt()
+        val centerRight = (w * 0.80f).toInt()
+        val centerTop = (h * 0.15f).toInt()
+        val centerBottom = (h * 0.85f).toInt()
 
         var y = 0
         while (y < h) {
             val rowOffset = y * rowStride
             var x = 0
             while (x < w) {
-                val idx = rowOffset + x
+                val idx = rowOffset + x * pixelStride
                 if (idx < buf.limit()) {
                     val luma = buf.get(idx).toInt() and 0xFF
-                    bins[luma ushr 2]++
-                    sumLuma += luma
-                    totalSamples++
-                    if (luma >= 245) clippedHigh++
-                    if (luma <= 15) crushedLow++
+                    val weight = if (
+                        x in centerLeft..centerRight && y in centerTop..centerBottom
+                    ) 2 else 1
+
+                    bins[luma ushr 2] += weight
+                    sumLuma += luma.toLong() * weight
+                    totalSamples += weight
+                    if (luma >= 250) clippedHigh += weight
+                    if (luma >= 230) brightHigh += weight
+                    if (luma <= 12) crushedLow += weight
                 }
                 x += 8
             }
@@ -283,29 +313,39 @@ class AIEngine(
         val n = totalSamples.coerceAtLeast(1)
         val mean = sumLuma.toFloat() / (n * 255f)
         val highRatio = clippedHigh.toFloat() / n
+        val brightRatio = brightHigh.toFloat() / n
         val lowRatio = crushedLow.toFloat() / n
 
-        // Exposure compensation is expressed in Camera2 AE-compensation indices,
-        // not EV units. Strong clipping gets a larger correction so outdoor scenes
-        // recover quickly; smaller changes preserve highlight detail without pumping.
-        val (evDelta, hint) = when {
-            highRatio > 0.35f && mean > 0.60f -> -3 to "Severe highlight clipping (strong -EV)"
-            highRatio > 0.18f && mean > 0.58f -> -2 to "Highlights clipping (-EV)"
-            highRatio > 0.10f && mean > 0.62f -> -1 to "Bright highlights (-EV)"
-            mean < 0.20f && lowRatio > 0.35f -> +2 to "Very dark scene (+EV)"
-            mean < 0.24f && lowRatio > 0.22f -> +1 to "Underexposed (+EV)"
-            mean > 0.82f -> -2 to "Very bright scene (-EV)"
-            mean > 0.74f -> -1 to "Bright scene (-EV)"
-            else -> 0 to "Balanced exposure"
+        fun percentileLuma(percentile: Float): Float {
+            val target = ceil(n * percentile).toInt().coerceAtLeast(1)
+            var accumulated = 0
+            for (bin in bins.indices) {
+                accumulated += bins[bin]
+                if (accumulated >= target) {
+                    return ((bin * 4 + 2).coerceAtMost(255)) / 255f
+                }
+            }
+            return 1f
         }
 
-        return bins to SceneExposureAdvice(
+        val p50 = percentileLuma(0.50f)
+        val p90 = percentileLuma(0.90f)
+        val p95 = percentileLuma(0.95f)
+
+        // Use a continuous median/percentile exposure model with explicit
+        // highlight protection. The resulting EV target is later smoothed by
+        // the camera controller to avoid visible brightness pumping.
+        val advice = SceneExposureMeter.recommend(
             meanLuma = mean,
+            medianLuma = p50,
+            p90Luma = p90,
+            p95Luma = p95,
             highlightClipRatio = highRatio,
-            shadowCrushRatio = lowRatio,
-            suggestedEvDelta = evDelta,
-            hintLabel = hint
+            brightRatio = brightRatio,
+            shadowCrushRatio = lowRatio
         )
+
+        return bins to advice
     }
 
     fun release() {

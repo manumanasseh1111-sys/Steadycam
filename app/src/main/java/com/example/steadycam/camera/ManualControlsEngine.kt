@@ -14,6 +14,8 @@ data class LiveCameraTelemetry(
     val liveExposureTimeNs: Long? = null,
     val liveFocusDiopters: Float? = null,
     val liveFrameDurationNs: Long? = null,
+    val liveExposureCompensationIndex: Int? = null,
+    val updatedAtElapsedMs: Long = 0L,
     val afStateLabel: String = "AF",
     val aeStateLabel: String = "AE"
 )
@@ -50,7 +52,12 @@ object CameraZoomPresets {
         ratios.indices.minByOrNull { abs(ratios[it] - ratio) } ?: 1
 
     fun opticalFactor(lens: CameraLensInfo?): Float =
-        opticalFactorFromLabel(lens?.label.orEmpty())
+        opticalFactorForLens(lens?.opticalZoomFactor, lens?.label.orEmpty())
+
+    fun opticalFactorForLens(metadataFactor: Float?, label: String): Float =
+        metadataFactor
+            ?.takeIf { it.isFinite() && it in 0.1f..10f }
+            ?: opticalFactorFromLabel(label)
 
     fun opticalFactorFromLabel(label: String): Float {
         val match = Regex("""(?i)(\d+(?:\.\d+)?)x""").find(label) ?: return 1f
@@ -59,14 +66,84 @@ object CameraZoomPresets {
             ?: 1f
     }
 
+    /**
+     * Rear-camera preset routing. The OnePlus 9R exposes main/auxiliary modules
+     * as separate camera IDs, so normal zoom presets should use the main module
+     * (OIS + highest available photo resolution) and apply digital zoom there.
+     */
+    fun bestMainRearLens(lenses: List<CameraLensInfo>): CameraLensInfo? {
+        val rear = lenses.filterNot { it.isFront }
+        val standaloneRear = rear.filter { it.physicalCameraId == null }
+        val candidates = standaloneRear.ifEmpty { rear }
+        fun maximumPhotoPixels(lens: CameraLensInfo): Long = maxOf(
+            lens.maximumResolutionPhotoSizes.maxOfOrNull {
+                it.width.toLong() * it.height.toLong()
+            } ?: 0L,
+            lens.supportedPhotoSizes.maxOfOrNull {
+                it.width.toLong() * it.height.toLong()
+            } ?: 0L
+        )
+        return candidates.maxWithOrNull(Comparator { first, second ->
+            val priority = compareMainRearLensPriority(
+                first.supportsOis,
+                maximumPhotoPixels(first),
+                second.supportsOis,
+                maximumPhotoPixels(second)
+            )
+            if (priority != 0) {
+                priority
+            } else {
+                first.supportsUltraHighResolutionSensor.compareTo(
+                    second.supportsUltraHighResolutionSensor
+                )
+            }
+        })
+    }
+
+    fun compareMainRearLensPriority(
+        firstSupportsOis: Boolean,
+        firstPhotoPixels: Long,
+        secondSupportsOis: Boolean,
+        secondPhotoPixels: Long
+    ): Int {
+        val stabilizationPriority = firstSupportsOis.compareTo(secondSupportsOis)
+        return if (stabilizationPriority != 0) {
+            stabilizationPriority
+        } else {
+            firstPhotoPixels.compareTo(secondPhotoPixels)
+        }
+    }
+
+    fun isUltraWideRouteRequest(
+        requestedLogicalZoomRatio: Float?,
+        preferredOpticalFactor: Float,
+        preferredLensSupportsOis: Boolean
+    ): Boolean {
+        val requested = requestedLogicalZoomRatio?.takeIf {
+            it.isFinite() && it > 0f
+        }
+        return when {
+            requested != null -> requested < 0.8f
+            preferredLensSupportsOis -> false
+            else -> preferredOpticalFactor <= 0.8f
+        }
+    }
+
     fun bestLensForPreset(lenses: List<CameraLensInfo>, requestedRatio: Float): CameraLensInfo? {
+        // 1x and above presets are digital crops from the main rear camera.
+        // Do not let a mislabeled auxiliary camera become the "best" route
+        // merely because its reported optical factor sorts below the request.
+        if (requestedRatio >= 0.8f) return bestMainRearLens(lenses)
+
         val rear = lenses.filterNot { it.isFront }
         val compatibleOpticalLenses = rear.filter {
             opticalFactor(it) <= requestedRatio + 0.01f
         }
-        if (requestedRatio < 0.8f && compatibleOpticalLenses.isEmpty()) return null
-        return compatibleOpticalLenses.maxByOrNull { opticalFactor(it) }
-            ?: rear.minByOrNull { abs(opticalFactor(it) - requestedRatio) }
+        if (compatibleOpticalLenses.isEmpty()) return null
+        return compatibleOpticalLenses.maxWithOrNull(
+            compareBy<CameraLensInfo> { opticalFactor(it) }
+                .thenBy { if (it.physicalCameraId != null) 1 else 0 }
+        )
     }
 }
 

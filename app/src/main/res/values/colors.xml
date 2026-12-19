@@ -2,17 +2,19 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="sc_bg_void">#FF07090D</color>
-    <color name="sc_surface_dark">#FF12161F</color>
-    <color name="sc_surface_elevated">#FF1B2230</color>
-    <color name="sc_glass_bar">#CC0D1017</color>
-    <color name="sc_glass_panel">#E810141D</color>
-    <color name="sc_amber">#FFF5A623</color>
-    <color name="sc_amber_dim">#40F5A623</color>
-    <color name="sc_red_rec">#FFFF3B30</color>
-    <color name="sc_emerald">#FF2EE59D</color>
-    <color name="sc_cyan">#FF38BDF8</color>
-    <color name="sc_text_primary">#FFF4F6FA</color>
-    <color name="sc_text_secondary">#FF9AA6B8</color>
-    <color name="sc_stroke_subtle">#33FFFFFF</color>
+
+    <!-- Graphite / titanium palette inspired by premium pro-camera hardware. -->
+    <color name="sc_bg_void">#FF050609</color>
+    <color name="sc_surface_dark">#FF10141A</color>
+    <color name="sc_surface_elevated">#FF1B212A</color>
+    <color name="sc_glass_bar">#D40B0E14</color>
+    <color name="sc_glass_panel">#ED10141B</color>
+    <color name="sc_amber">#FF4DE7C6</color>
+    <color name="sc_amber_dim">#444DE7C6</color>
+    <color name="sc_red_rec">#FFFF453A</color>
+    <color name="sc_emerald">#FF4DE7C6</color>
+    <color name="sc_cyan">#FFA3FFE9</color>
+    <color name="sc_text_primary">#FFF2FAF8</color>
+    <color name="sc_text_secondary">#FFA4B9B5</color>
+    <color name="sc_stroke_subtle">#35FFFFFF</color>
 </resources>

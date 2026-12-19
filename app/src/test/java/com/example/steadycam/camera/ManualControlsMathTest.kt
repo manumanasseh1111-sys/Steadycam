@@ -7,11 +7,101 @@ import org.junit.Test
 class ManualControlsMathTest {
 
     @Test
+    fun oisMainCameraOutranksHigherResolutionAuxiliaryRoute() {
+        assertTrue(
+            CameraZoomPresets.compareMainRearLensPriority(
+                firstSupportsOis = true,
+                firstPhotoPixels = 12_000_000L,
+                secondSupportsOis = false,
+                secondPhotoPixels = 48_000_000L
+            ) > 0
+        )
+    }
+
+    @Test
+    fun higherResolutionWinsWhenRearCandidatesHaveSameOisSupport() {
+        assertTrue(
+            CameraZoomPresets.compareMainRearLensPriority(
+                firstSupportsOis = false,
+                firstPhotoPixels = 48_000_000L,
+                secondSupportsOis = false,
+                secondPhotoPixels = 16_000_000L
+            ) > 0
+        )
+    }
+
+    @Test
+    fun explicitNormalZoomDoesNotGetMisclassifiedAsUltraWide() {
+        assertTrue(
+            !CameraZoomPresets.isUltraWideRouteRequest(
+                requestedLogicalZoomRatio = 1.5f,
+                preferredOpticalFactor = 0.6f,
+                preferredLensSupportsOis = false
+            )
+        )
+        assertTrue(
+            !CameraZoomPresets.isUltraWideRouteRequest(
+                requestedLogicalZoomRatio = 2.5f,
+                preferredOpticalFactor = 0.6f,
+                preferredLensSupportsOis = true
+            )
+        )
+    }
+
+    @Test
+    fun explicitWideRequestStillUsesUltraWideEvenWhenPreferredLensHasOis() {
+        assertTrue(
+            CameraZoomPresets.isUltraWideRouteRequest(
+                requestedLogicalZoomRatio = 0.6f,
+                preferredOpticalFactor = 1.0f,
+                preferredLensSupportsOis = true
+            )
+        )
+    }
+
+    @Test
+    fun unknownZoomUsesOisAsMainCameraSignal() {
+        assertTrue(
+            !CameraZoomPresets.isUltraWideRouteRequest(
+                requestedLogicalZoomRatio = null,
+                preferredOpticalFactor = 0.6f,
+                preferredLensSupportsOis = true
+            )
+        )
+        assertTrue(
+            CameraZoomPresets.isUltraWideRouteRequest(
+                requestedLogicalZoomRatio = null,
+                preferredOpticalFactor = 0.6f,
+                preferredLensSupportsOis = false
+            )
+        )
+    }
+
+    @Test
     fun zoomPresetLabelsPreserveOpticalFactors() {
         assertEquals(0.6f, CameraZoomPresets.opticalFactorFromLabel("0.6x Ultra-Wide (1)"), 0f)
         assertEquals(1f, CameraZoomPresets.opticalFactorFromLabel("1x Wide (0)"), 0f)
         assertEquals(2f, CameraZoomPresets.opticalFactorFromLabel("2.0x Tele (2)"), 0f)
         assertEquals(1f, CameraZoomPresets.opticalFactorFromLabel("Rear (3)"), 0f)
+    }
+
+    @Test
+    fun physicalLensMetadataTakesPriorityOverAParsedDisplayLabel() {
+        assertEquals(
+            0.58f,
+            CameraZoomPresets.opticalFactorForLens(0.58f, "Rear (2)"),
+            0f
+        )
+        assertEquals(
+            0.6f,
+            CameraZoomPresets.opticalFactorForLens(null, "0.6x Ultra-Wide (2)"),
+            0f
+        )
+        assertEquals(
+            1f,
+            CameraZoomPresets.opticalFactorForLens(Float.NaN, "Rear (3)"),
+            0f
+        )
     }
 
     @Test

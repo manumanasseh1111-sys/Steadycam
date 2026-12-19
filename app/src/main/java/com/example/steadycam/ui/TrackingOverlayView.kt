@@ -23,15 +23,17 @@ class TrackingOverlayView @JvmOverloads constructor(
     private var focusRingX: Float = -1f
     private var focusRingY: Float = -1f
     private var focusRingStartMs: Long = 0L
+    private var focusRingToken: Long = 0L
+    private var focusSuccessful: Boolean? = null
 
     private val lockedBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(245, 166, 35)
+        color = Color.rgb(77, 231, 198)
         style = Paint.Style.STROKE
         strokeWidth = 4.5f
     }
 
     private val secondaryBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 56, 189, 248)
+        color = Color.argb(170, 137, 255, 232)
         style = Paint.Style.STROKE
         strokeWidth = 2.5f
     }
@@ -48,7 +50,7 @@ class TrackingOverlayView @JvmOverloads constructor(
     }
 
     private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(245, 166, 35)
+        color = Color.rgb(77, 231, 198)
         style = Paint.Style.STROKE
         strokeWidth = 3.5f
     }
@@ -58,10 +60,19 @@ class TrackingOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun showFocusTap(normX: Float, normY: Float) {
+    fun showFocusTap(normX: Float, normY: Float): Long {
+        focusRingToken += 1L
+        focusSuccessful = null
         focusRingX = normX
         focusRingY = normY
         focusRingStartMs = SystemClock.elapsedRealtime()
+        invalidate()
+        return focusRingToken
+    }
+
+    fun showFocusResult(token: Long, successful: Boolean) {
+        if (token != focusRingToken) return
+        focusSuccessful = successful
         invalidate()
     }
 
@@ -84,20 +95,25 @@ class TrackingOverlayView @JvmOverloads constructor(
                 val tw = labelTextPaint.measureText(badge)
                 val bgRect = RectF(r.left, (r.top - 36f).coerceAtLeast(8f), r.left + tw + 18f, (r.top - 4f).coerceAtLeast(40f))
                 canvas.drawRoundRect(bgRect, 8f, 8f, labelBgPaint)
-                labelTextPaint.color = Color.rgb(245, 166, 35)
+                labelTextPaint.color = Color.rgb(77, 231, 198)
                 canvas.drawText(badge, bgRect.left + 9f, bgRect.bottom - 9f, labelTextPaint)
             } else {
                 canvas.drawRoundRect(r, 10f, 10f, secondaryBoxPaint)
-                labelTextPaint.color = Color.rgb(180, 225, 255)
+                labelTextPaint.color = Color.rgb(170, 255, 238)
                 canvas.drawText(s.label, r.left + 6f, (r.top - 8f).coerceAtLeast(24f), labelTextPaint)
             }
         }
 
         val elapsed = SystemClock.elapsedRealtime() - focusRingStartMs
-        if (focusRingX >= 0f && elapsed in 0..1600L) {
+        if (focusRingX >= 0f && elapsed in 0..2200L) {
             val fx = focusRingX * w
             val fy = focusRingY * h
-            val alpha = ((1f - elapsed / 1600f) * 255).toInt().coerceIn(0, 255)
+            val alpha = ((1f - elapsed / 2200f) * 255).toInt().coerceIn(0, 255)
+            focusPaint.color = when (focusSuccessful) {
+                true -> Color.rgb(77, 231, 198)
+                false -> Color.rgb(255, 104, 96)
+                null -> Color.rgb(77, 231, 198)
+            }
             focusPaint.alpha = alpha
             val radius = 48f - (elapsed.coerceAtMost(250L) / 250f) * 10f
             canvas.drawCircle(fx, fy, radius, focusPaint)

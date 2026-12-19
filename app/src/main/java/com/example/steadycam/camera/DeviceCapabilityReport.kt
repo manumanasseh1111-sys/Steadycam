@@ -13,6 +13,8 @@ data class CameraLensInfo(
     val physicalCameraId: String? = null,
     /** Approximate 35mm-equivalent focal length, used to compare lenses with different sensor sizes. */
     val equivalentFocalLength35mm: Float? = null,
+    /** Optical-equivalent zoom relative to the main rear wide camera. */
+    val opticalZoomFactor: Float? = null,
     val label: String,
     val lensFacing: Int,
     val isFront: Boolean,
@@ -40,6 +42,8 @@ data class CameraLensInfo(
     val supportedFpsRanges: List<Range<Int>>,
     /** SurfaceTexture output sizes whose advertised AE ranges and stream timing allow 60 fps. */
     val supported60FpsSizes: List<Size>,
+    /** MediaRecorder-compatible stream sizes whose advertised timing permits 60 fps. */
+    val supported60FpsRecordingSizes: List<Size> = emptyList(),
     val supportedVideoSizes: List<Size>,
     val supportedPhotoSizes: List<Size>,
     /** JPEG sizes exposed only in SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION, if available. */

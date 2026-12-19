@@ -31,6 +31,7 @@ import com.example.steadycam.ai.AIEngine
 import com.example.steadycam.ai.ImageEnhancementEngine
 import com.example.steadycam.ai.SubjectTrackingEngine
 import com.example.steadycam.camera.Camera2Controller
+import com.example.steadycam.camera.Camera2ProCaptureEngine
 import com.example.steadycam.camera.CameraCapabilitiesDetector
 import com.example.steadycam.camera.CameraEngine
 import com.example.steadycam.camera.CameraZoomPresets
@@ -38,9 +39,11 @@ import com.example.steadycam.camera.CameraLensInfo
 import com.example.steadycam.camera.ManualControlsEngine
 import com.example.steadycam.camera.PhotoCaptureEngine
 import com.example.steadycam.core.CameraSettingsManager
+import com.example.steadycam.core.CaptureOutputValidation
 import com.example.steadycam.core.CameraSettingsState
 import com.example.steadycam.core.CaptureMode
 import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.PerformanceProfile
 import com.example.steadycam.core.PhotoResolutionOption
 import com.example.steadycam.core.StabilizationMode
 import com.example.steadycam.core.SteadyCamEvent
@@ -79,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var camera2Controller: Camera2Controller
     private lateinit var capabilitiesDetector: CameraCapabilitiesDetector
     private lateinit var cameraEngine: CameraEngine
+    private lateinit var camera2ProCaptureEngine: Camera2ProCaptureEngine
 
     private lateinit var gyroProcessor: GyroscopeProcessor
     private lateinit var horizonLockEngine: HorizonLockEngine
@@ -100,7 +104,11 @@ class MainActivity : AppCompatActivity() {
     private var activePanel = ActivePanel.NONE
     private var colorGradeParams = ColorGradeParams()
     private var cameraStarted = false
+    private var nativeCamera2StartPending = false
+    private var nativeCamera2PhotoPending = false
+    private var standardPhotoPending = false
     private var lastAutoEvMs = 0L
+    private var autoExposureMeteringPending = false
     private var preHorizonLockCameraId: String? = null
     private var preHorizonLockZoomRatio: Float? = null
     private var horizonWideFallbackToastShown = false
@@ -179,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         photoProcessingEngine = PhotoProcessingEngine()
         imageEnhancementEngine = ImageEnhancementEngine()
         galleryManager = MediaGalleryManager(this)
+        camera2ProCaptureEngine = Camera2ProCaptureEngine(this, galleryManager)
         photoCaptureEngine = PhotoCaptureEngine(
             this,
             galleryManager,
@@ -209,9 +218,7 @@ class MainActivity : AppCompatActivity() {
         performanceManager.setProfile(initSettings.performanceProfile)
         stabilizationEngine.mode = initSettings.stabilizationMode
         stabilizationEngine.strength = initSettings.stabilizationStrength
-        aiEngine.trackingEnabled = initSettings.aiTrackingEnabled
-        aiEngine.histogramEnabled = initSettings.showHistogram
-        aiEngine.exposureAssistEnabled = initSettings.aiAutoExposureAssist
+        syncAiCapturePipeline(initSettings)
         graphicsEngine.setLut(lutManager.getLutById(initSettings.selectedLutId))
         colorGradeParams = colorGradeParams.copy(
             beforeAfterCompare = initSettings.beforeAfterCompare,
@@ -223,11 +230,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupUiListeners() {
         binding.glCameraView.onTapNormalized = { nx, ny ->
-            binding.trackingOverlayView.showFocusTap(nx, ny)
+            val focusToken = binding.trackingOverlayView.showFocusTap(nx, ny)
             if (settingsManager.state.value.aiTrackingEnabled) {
                 trackingEngine.selectTargetAt(nx, ny)
             }
-            cameraEngine.triggerFocusAndMetering(nx, ny)
+            val surfacePoint = graphicsEngine.mapDisplayPointToCameraSurface(nx, ny)
+            val focusX = surfacePoint?.first ?: nx
+            val focusY = surfacePoint?.second ?: ny
+            cameraEngine.triggerFocusAndMetering(focusX, focusY) { successful ->
+                binding.trackingOverlayView.showFocusResult(focusToken, successful)
+            }
         }
 
         binding.glCameraView.onPinchZoomScale = { scaleFactor ->
@@ -237,9 +249,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.glCameraView.onExposureDragSteps = { steps ->
+            val lens = cameraEngine.getActiveLens()
+            val state = manualControlsEngine.state.value
+            val range = lens?.aeCompensationRange
+            if (range != null && state.isAutoExposure && !state.aeLocked) {
+                val nextIndex = (state.evIndex + steps).coerceIn(range.lower, range.upper)
+                if (nextIndex != state.evIndex) {
+                    manualControlsEngine.update { it.copy(evIndex = nextIndex) }
+                    cameraEngine.applyExposureCompensationIndex(nextIndex)
+                }
+            }
+        }
+
         binding.seekZoomPreset.setOnSeekBarChangeListener(simpleSeekListener { progress, fromUser ->
             if (fromUser) applyZoomPreset(progress)
         })
+
+        binding.btnUltraWidePreset.setOnClickListener {
+            applyUltraWidePreset()
+        }
 
         binding.glCameraView.onCompareSplitDragged = { split ->
             colorGradeParams = colorGradeParams.copy(beforeAfterSplit = split)
@@ -253,18 +282,85 @@ class MainActivity : AppCompatActivity() {
         binding.tabLut.setOnClickListener { togglePanel(ActivePanel.LUT) }
         binding.tabStabAi.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
 
-        binding.btnShutter.setOnClickListener { onPrimaryCapturePressed() }
+        binding.btnShutter.setOnClickListener {
+            if (binding.quickWheel.visibility == View.VISIBLE) {
+                hideQuickWheel()
+            } else {
+                onPrimaryCapturePressed()
+            }
+        }
+        binding.btnShutter.setOnLongClickListener {
+            val recording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+            if (!recording && !nativeCamera2StartPending && !nativeCamera2PhotoPending) {
+                if (binding.quickWheel.visibility == View.VISIBLE) hideQuickWheel() else showQuickWheel()
+                true
+            } else {
+                false
+            }
+        }
+        binding.btnShutter.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+                }
+            }
+            false
+        }
+        binding.quickWheel.setOnClickListener { hideQuickWheel() }
+        binding.wheelCenter.setOnClickListener { hideQuickWheel() }
         binding.btnPauseResume.setOnClickListener {
             when (videoRecordingEngine.state.value.status) {
-                RecordingStatus.RECORDING -> videoRecordingEngine.pauseRecording()
-                RecordingStatus.PAUSED -> videoRecordingEngine.resumeRecording()
+                RecordingStatus.RECORDING -> {
+                    if (camera2ProCaptureEngine.isRecording) {
+                        camera2ProCaptureEngine.pauseRecording { result ->
+                            runOnUiThread {
+                                result.onSuccess {
+                                    videoRecordingEngine.pauseRecording()
+                                }.onFailure { error ->
+                                    Toast.makeText(
+                                        this,
+                                        "Pause failed: ${error.localizedMessage}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    } else {
+                        videoRecordingEngine.pauseRecording()
+                    }
+                }
+                RecordingStatus.PAUSED -> {
+                    if (camera2ProCaptureEngine.isRecording) {
+                        camera2ProCaptureEngine.resumeRecording { result ->
+                            runOnUiThread {
+                                result.onSuccess {
+                                    videoRecordingEngine.resumeRecording()
+                                }.onFailure { error ->
+                                    Toast.makeText(
+                                        this,
+                                        "Resume failed: ${error.localizedMessage}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    } else {
+                        videoRecordingEngine.resumeRecording()
+                    }
+                }
                 else -> Unit
             }
         }
 
         binding.btnSwitchCamera.setOnClickListener {
-            if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
-                Toast.makeText(this, "Stop recording before switching camera.", Toast.LENGTH_SHORT).show()
+            if (nativeCamera2StartPending || nativeCamera2PhotoPending ||
+                videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+            ) {
+                Toast.makeText(this, "Finish the current capture before switching camera.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             cameraEngine.switchFrontBack(this, settingsManager.state.value)
@@ -279,6 +375,54 @@ class MainActivity : AppCompatActivity() {
         binding.btnSettings.setOnClickListener { openSettingsDialog() }
         binding.btnResFpsPill.setOnClickListener { openSettingsDialog() }
         binding.btnStabPill.setOnClickListener { togglePanel(ActivePanel.STAB_AI) }
+
+        // Reference-inspired quick controls reuse the existing camera settings and engines.
+        binding.btnQuickLock.setOnClickListener {
+            manualControlsEngine.update { it.copy(aeLocked = !it.aeLocked) }
+            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        }
+        binding.btnAutoExposure.setOnClickListener { applyInstantAutoExposure() }
+        binding.btnQuickLevel.setOnClickListener {
+            binding.switchHorizonUi.isChecked = !binding.switchHorizonUi.isChecked
+        }
+        binding.btnQuickGuides.setOnClickListener {
+            val style = binding.horizonLevelView.cycleFrameGuideStyle()
+            binding.switchGrid.isChecked = style != com.example.steadycam.ui.FrameGuideStyle.OFF
+            binding.btnQuickGuides.text = style.shortLabel
+            binding.btnQuickGuides.contentDescription = "Frame guide: ${style.description}"
+            binding.btnQuickGuides.isSelected = style != com.example.steadycam.ui.FrameGuideStyle.OFF
+            binding.btnQuickGuides.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            Toast.makeText(this, "Frame guide · ${style.description}", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnQuickAi.setOnClickListener {
+            binding.switchAiTracking.isChecked = !binding.switchAiTracking.isChecked
+        }
+
+        binding.btnZoom25x.setOnClickListener { applyZoomPreset(4) }
+        binding.btnZoom2x.setOnClickListener { applyZoomPreset(3) }
+        binding.btnZoom15x.setOnClickListener { applyZoomPreset(2) }
+        binding.btnZoom1x.setOnClickListener { applyZoomPreset(1) }
+
+        binding.btnWheelPhoto.setOnClickListener {
+            hideQuickWheel()
+            binding.btnModePhoto.performClick()
+        }
+        binding.btnWheelGallery.setOnClickListener {
+            hideQuickWheel()
+            binding.btnGallery.performClick()
+        }
+        binding.btnWheelVideo.setOnClickListener {
+            hideQuickWheel()
+            binding.btnModeVideo.performClick()
+        }
+        binding.btnWheelGrid.setOnClickListener {
+            hideQuickWheel()
+            binding.switchGrid.isChecked = !binding.switchGrid.isChecked
+        }
+        binding.btnWheelSettings.setOnClickListener {
+            hideQuickWheel()
+            openSettingsDialog()
+        }
 
         binding.btnGallery.setOnClickListener {
             startActivity(Intent(this, GalleryActivity::class.java))
@@ -326,7 +470,7 @@ class MainActivity : AppCompatActivity() {
             val range = cameraEngine.getActiveLens()?.aeCompensationRange ?: return@simpleSeekListener
             val ev = range.lower + ((range.upper - range.lower) * (p / binding.seekEv.max.toFloat())).roundToInt()
             manualControlsEngine.update { it.copy(evIndex = ev) }
-            cameraEngine.applyManualControlsNow(settingsManager.state.value)
+            cameraEngine.applyExposureCompensationIndex(ev)
         })
 
         binding.btnAfMfToggle.setOnClickListener {
@@ -710,7 +854,21 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
+                    cameraEngine.capabilityReport.collect { report ->
+                        if (report != null) {
+                            buildLensButtons()
+                            rebuildStabModeButtons()
+                        }
+                    }
+                }
+                launch {
+                    cameraEngine.activeCameraId.collect { cameraId ->
+                        if (cameraId != null) updateActiveLensMeta()
+                    }
+                }
+                launch {
                     settingsManager.state.collect { s ->
+                        syncAiCapturePipeline(s)
                         renderSettingsUi(s)
                     }
                 }
@@ -738,31 +896,47 @@ class MainActivity : AppCompatActivity() {
                         if (s.showHistogram) {
                             binding.histogramView.updateBins(res.histogramBins)
                         }
-                        if (s.aiAutoExposureAssist) {
+                        if (s.aiAutoExposureAssist && !standardPhotoPending && !nativeCamera2PhotoPending) {
                             val now = System.currentTimeMillis()
                             val exposureState = manualControlsEngine.state.value
+                            val lens = cameraEngine.getActiveLens()
+                            val aeRange = lens?.aeCompensationRange
+                            val evStep = lens?.aeCompensationStep?.toFloat()
+                                ?.takeIf { it.isFinite() && it > 0f }
                             if (
-                                now - lastAutoEvMs > 700L &&
+                                now - lastAutoEvMs > 650L &&
                                 exposureState.isAutoExposure &&
-                                !exposureState.aeLocked
+                                !exposureState.aeLocked &&
+                                aeRange != null &&
+                                evStep != null
                             ) {
-                                val suggestedDelta = res.exposureAdvice.suggestedEvDelta
-                                // Follow the live histogram in short, bounded steps. When
-                                // the scene returns to balance, gently restore the bias to 0.
-                                val correction = when {
-                                    suggestedDelta != 0 -> suggestedDelta
-                                    exposureState.evIndex < 0 -> 1
-                                    exposureState.evIndex > 0 -> -1
-                                    else -> 0
-                                }
-                                if (correction != 0) {
+                                // The meter returns a correction from the current
+                                // frame, not an absolute EV setting. Add it to the
+                                // current camera index so the loop converges instead
+                                // of repeatedly resetting exposure toward zero.
+                                val correctionIndex =
+                                    com.example.steadycam.ai.SceneExposureMeter
+                                        .toAeCompensationIndexDelta(
+                                            res.exposureAdvice.suggestedEvStops,
+                                            evStep
+                                        )
+                                val targetIndex = (exposureState.evIndex + correctionIndex)
+                                    .coerceIn(aeRange.lower, aeRange.upper)
+
+                                val delta = targetIndex - exposureState.evIndex
+                                // Move one hardware EV step per interval. Camera AE gets
+                                // time to settle before the next frame-based correction.
+                                val nextIndex = exposureState.evIndex +
+                                    delta.coerceIn(-1, 1)
+
+                                if (nextIndex != exposureState.evIndex) {
                                     lastAutoEvMs = now
                                     manualControlsEngine.update {
-                                        it.copy(evIndex = it.evIndex + correction)
+                                        it.copy(evIndex = nextIndex)
                                     }
-                                    cameraEngine.applyManualControlsNow(
-                                        settingsManager.state.value
-                                    )
+                                    // Exposure-only request: do not rebuild focus or WB
+                                    // controls while the sensor is converging.
+                                    cameraEngine.applyExposureCompensationIndex(nextIndex)
                                 }
                             }
                         }
@@ -778,7 +952,12 @@ class MainActivity : AppCompatActivity() {
                         if (settingsManager.state.value.showDevPerfHud) {
                             binding.tvDevPerfStats.text = buildString {
                                 appendLine("Preview: ${m.previewFps} FPS | Rec: ${m.recordingFps} FPS (Drop ${m.droppedFrames})")
-                                appendLine("GPU: ${m.gpuFrameTimeMs} ms | AI: ${m.aiInferenceTimeMs} ms (int ${m.adaptiveAiIntervalMs}ms)")
+                                appendLine("GPU: ${m.gpuFrameTimeMs} ms | Meter: ${m.exposureAnalysisTimeMs} ms | ML: ${m.aiInferenceTimeMs} ms")
+                                appendLine("AI interval: ${m.adaptiveAiIntervalMs} ms | Exposure assist: ${settingsManager.state.value.aiAutoExposureAssist}")
+                                val exposureAdvice = aiEngine.results.value.exposureAdvice
+                                appendLine(
+                                    "AI meter: ${String.format(java.util.Locale.US, "%+.2f EV", exposureAdvice.suggestedEvStops)} | ${exposureAdvice.hintLabel}"
+                                )
                                 appendLine("CPU: ${m.cpuUsagePercent}% | Heap: ${m.usedMemoryMb}/${m.maxMemoryMb} MB")
                                 appendLine("Thermal: ${m.thermalLevel.label} | ${m.activeResolution} @ ${m.activeBitrateMbps}M")
                                 append("Profile: ${m.activeProfile.displayName} | Sharp=${m.adaptiveSharpenEnabled}")
@@ -818,8 +997,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSettingsUi(s: CameraSettingsState) {
         val isVideo = s.captureMode == CaptureMode.VIDEO
-        binding.btnModePhoto.setTextColor(ContextCompat.getColor(this, if (!isVideo) R.color.sc_amber else R.color.sc_text_secondary))
-        binding.btnModeVideo.setTextColor(ContextCompat.getColor(this, if (isVideo) R.color.sc_amber else R.color.sc_text_secondary))
+        binding.btnModePhoto.isSelected = !isVideo
+        binding.btnModeVideo.isSelected = isVideo
+        binding.btnModePhoto.setTextColor(ContextCompat.getColor(this, if (!isVideo) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnModeVideo.setTextColor(ContextCompat.getColor(this, if (isVideo) R.color.sc_text_primary else R.color.sc_text_secondary))
 
         val recStatus = videoRecordingEngine.state.value.status
         binding.btnShutter.setBackgroundResource(
@@ -840,15 +1021,14 @@ class MainActivity : AppCompatActivity() {
         val longSide = maxOf(resolvedSize.width, resolvedSize.height)
         val shortSide = minOf(resolvedSize.width, resolvedSize.height)
         val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
-        val codecTag = if (s.useHevc) "HEVC" else "AVC"
-        binding.btnResFpsPill.text = "$resShort • ${s.targetFps} • $codecTag"
+        binding.btnResFpsPill.text = "$resShort\n${s.targetFps} FPS"
 
         binding.btnStabPill.text = when (s.stabilizationMode) {
-            StabilizationMode.OFF -> "STAB OFF"
-            StabilizationMode.HARDWARE_ONLY -> "OIS/EIS"
-            StabilizationMode.GYRO_CINEMATIC -> "GYRO EIS"
-            StabilizationMode.HORIZON_LEVEL -> "LVL ±45°"
-            StabilizationMode.HORIZON_LOCK -> "LOCK 360°"
+            StabilizationMode.OFF -> "OFF"
+            StabilizationMode.HARDWARE_ONLY -> "OIS"
+            StabilizationMode.GYRO_CINEMATIC -> "GYRO"
+            StabilizationMode.HORIZON_LEVEL -> "LEVEL"
+            StabilizationMode.HORIZON_LOCK -> "360°"
         }
 
         binding.devPerfCard.visibility = if (s.showDevPerfHud) View.VISIBLE else View.GONE
@@ -856,7 +1036,12 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.getColor(this, if (s.showDevPerfHud) R.color.sc_cyan else R.color.sc_text_secondary)
         )
         binding.histogramView.visibility = if (s.showHistogram) View.VISIBLE else View.GONE
+        binding.btnQuickLevel.isSelected = s.showHorizonIndicator
+        binding.btnQuickAi.isSelected = s.aiTrackingEnabled
+        binding.btnWheelGrid.isSelected = s.showGrid
         binding.horizonLevelView.showGrid = s.showGrid
+        binding.btnQuickGuides.text = if (s.showGrid) binding.horizonLevelView.frameGuideStyle.shortLabel else "OFF"
+        binding.btnQuickGuides.isSelected = s.showGrid
         binding.horizonLevelView.showHorizon = s.showHorizonIndicator
         binding.switchGrid.isChecked = s.showGrid
         binding.switchHorizonUi.isChecked = s.showHorizonIndicator
@@ -892,6 +1077,20 @@ class MainActivity : AppCompatActivity() {
         performanceManager.setProfile(s.performanceProfile)
     }
 
+    /**
+     * Keep scene exposure metering alive at low cost in UHD30 sessions.
+     * ML subject detection is intentionally skipped at 4K to protect thermal headroom.
+     */
+    private fun syncAiCapturePipeline(settings: CameraSettingsState) {
+        aiEngine.trackingEnabled = settings.aiTrackingEnabled
+        aiEngine.histogramEnabled = settings.showHistogram
+        aiEngine.exposureAssistEnabled = settings.aiAutoExposureAssist
+
+        val isUhdVideo = settings.captureMode == CaptureMode.VIDEO &&
+            settings.resolution.width.toLong() * settings.resolution.height >= 3840L * 2160L
+        aiEngine.exposureOnlyMode = isUhdVideo && settings.aiAutoExposureAssist
+    }
+
     private fun renderManualUi(m: com.example.steadycam.camera.ManualControlsState) {
         val lens = m.activeLens
         val isoText = if (m.isAutoExposure) "Auto (${m.telemetry.liveIso ?: "--"})" else "${m.manualIso}"
@@ -908,10 +1107,34 @@ class MainActivity : AppCompatActivity() {
         val fpsText = actualCameraFps?.let {
             String.format(java.util.Locale.US, "CAM %.1f FPS", it)
         } ?: "CAM FPS --"
+        val cameraEvText = m.telemetry.liveExposureCompensationIndex?.let { "AE EV $it" } ?: "AE EV --"
         binding.tvTelemetryStrip.text =
-            "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
+            "ISO $isoText  •  $shutText  •  $cameraEvText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
-        binding.tvZoomReadout.text = String.format("%.1fx", m.zoomRatio)
+        binding.tvZoomReadout.text = String.format("%.1f×", m.zoomRatio)
+        val selectedZoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
+        binding.btnZoom1x.isSelected = selectedZoomIndex == 1
+        binding.btnZoom15x.isSelected = selectedZoomIndex == 2
+        binding.btnZoom2x.isSelected = selectedZoomIndex == 3
+        binding.btnZoom25x.isSelected = selectedZoomIndex == 4
+        binding.btnZoom1x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 1) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnZoom15x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 2) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnZoom2x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 3) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnZoom25x.setTextColor(ContextCompat.getColor(this, if (selectedZoomIndex == 4) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.btnQuickLock.isSelected = m.aeLocked
+        val activeOpticalFactor = CameraZoomPresets.opticalFactor(lens)
+        val ultraWideSelected = lens != null && !lens.isFront &&
+            (activeOpticalFactor <= 0.75f || m.zoomRatio <= 0.66f) &&
+            kotlin.math.abs(m.zoomRatio - 0.6f) <= 0.06f
+        binding.btnUltraWidePreset.isSelected = ultraWideSelected
+        binding.btnUltraWidePreset.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (ultraWideSelected) R.color.sc_amber else R.color.sc_text_secondary
+            )
+        )
+        binding.btnUltraWidePreset.isEnabled =
+            settingsManager.state.value.stabilizationMode != StabilizationMode.HORIZON_LOCK
         if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
             val activeLensIsUltraWide = CameraZoomPresets.opticalFactor(lens) <= 0.75f
             val logicalCameraReachedWideZoom = m.zoomRatio <= 0.75f
@@ -942,7 +1165,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvIsoLabel.text = if (manualSensorOk) "ISO: $isoText" else "ISO: Unsupported on this lens"
         binding.tvShutterLabel.text = if (manualSensorOk) "Shutter: $shutText" else "Shutter: Unsupported on this lens"
 
-        binding.tvEvLabel.text = "Exposure Comp (EV): ${m.evIndex}"
+        val actualEv = m.telemetry.liveExposureCompensationIndex?.toString() ?: "pending"
+        binding.tvEvLabel.text = "Exposure Comp (EV): ${m.evIndex} · Camera: $actualEv"
         val manualFocusOk = lens?.supportsManualFocus == true
         binding.seekFocus.isEnabled = manualFocusOk
         binding.tvFocusLabel.text = when {
@@ -955,11 +1179,24 @@ class MainActivity : AppCompatActivity() {
         binding.tvWbLabel.text = "White Balance: $wbExtra"
 
         binding.btnFlash.text = when {
-            m.torchEnabled -> "TORCH ON"
-            m.flashMode == ImageCapture.FLASH_MODE_ON -> "FLASH ON"
-            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "FLASH AUTO"
-            else -> "FLASH OFF"
+            m.torchEnabled -> "ϟ"
+            m.flashMode == ImageCapture.FLASH_MODE_ON -> "ϟ+"
+            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "Aϟ"
+            else -> "ϟ"
         }
+        binding.btnFlash.contentDescription = when {
+            m.torchEnabled -> "Torch on"
+            m.flashMode == ImageCapture.FLASH_MODE_ON -> "Flash on"
+            m.flashMode == ImageCapture.FLASH_MODE_AUTO -> "Flash automatic"
+            else -> "Flash off"
+        }
+        binding.btnFlash.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (m.torchEnabled || m.flashMode == ImageCapture.FLASH_MODE_ON) R.color.sc_text_primary
+                else R.color.sc_text_secondary
+            )
+        )
     }
 
     private fun renderRecordingUi(rec: com.example.steadycam.video.RecordingUiState) {
@@ -981,30 +1218,179 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchCaptureMode(mode: CaptureMode) {
-        if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+        if (nativeCamera2StartPending || nativeCamera2PhotoPending ||
+            videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+        ) {
             Toast.makeText(this, "Finish recording before switching mode.", Toast.LENGTH_SHORT).show()
             return
         }
         settingsManager.update { it.copy(captureMode = mode) }
+        val updatedSettings = settingsManager.state.value
+        syncAiCapturePipeline(updatedSettings)
         // Rebind so video mode can drop the still-capture stream and use
-        // a lighter repeating-session configuration for high frame rates.
-        cameraEngine.bindCamera(this, settingsManager.state.value)
+        // the lightweight 4K exposure meter when UHD recording is selected.
+        cameraEngine.bindCamera(this, updatedSettings)
         updateActiveLensMeta()
         cameraEngine.applyManualControlsNow(settingsManager.state.value)
     }
 
+    /**
+     * Opens the glass radial menu from the shutter with a spring-like upward pop.
+     * A short shutter tap remains a normal capture; only a long press opens this.
+     */
+    private fun showQuickWheel() {
+        val menu = binding.quickWheel
+        if (menu.visibility == View.VISIBLE) return
+
+        if (activePanel != ActivePanel.NONE) {
+            binding.panelManual.visibility = View.GONE
+            binding.panelLut.visibility = View.GONE
+            binding.panelStabAi.visibility = View.GONE
+            activePanel = ActivePanel.NONE
+        }
+
+        menu.visibility = View.VISIBLE
+        menu.bringToFront()
+        menu.pivotX = menu.width / 2f
+        menu.pivotY = menu.height.toFloat()
+        menu.alpha = 0f
+        menu.scaleX = 0.32f
+        menu.scaleY = 0.32f
+        menu.rotation = -10f
+        binding.btnShutter.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        menu.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .rotation(0f)
+            .setDuration(360L)
+            .setInterpolator(android.view.animation.OvershootInterpolator(0.85f))
+            .start()
+    }
+
+    /** Closes the radial menu with a quick shrink/fade back into the shutter. */
+    private fun hideQuickWheel() {
+        val menu = binding.quickWheel
+        if (menu.visibility != View.VISIBLE) return
+        menu.animate().cancel()
+        menu.animate()
+            .alpha(0f)
+            .scaleX(0.72f)
+            .scaleY(0.72f)
+            .rotation(8f)
+            .setDuration(170L)
+            .setInterpolator(android.view.animation.AccelerateInterpolator())
+            .withEndAction {
+                menu.visibility = View.GONE
+                menu.alpha = 1f
+                menu.scaleX = 1f
+                menu.scaleY = 1f
+                menu.rotation = 0f
+            }
+            .start()
+    }
+
     private fun togglePanel(panel: ActivePanel) {
         activePanel = if (activePanel == panel) ActivePanel.NONE else panel
-        binding.panelManual.visibility = if (activePanel == ActivePanel.MANUAL) View.VISIBLE else View.GONE
-        binding.panelLut.visibility = if (activePanel == ActivePanel.LUT) View.VISIBLE else View.GONE
-        binding.panelStabAi.visibility = if (activePanel == ActivePanel.STAB_AI) View.VISIBLE else View.GONE
+        val manualSelected = activePanel == ActivePanel.MANUAL
+        val lutSelected = activePanel == ActivePanel.LUT
+        val stabSelected = activePanel == ActivePanel.STAB_AI
+
+        binding.panelManual.visibility = if (manualSelected) View.VISIBLE else View.GONE
+        binding.panelLut.visibility = if (lutSelected) View.VISIBLE else View.GONE
+        binding.panelStabAi.visibility = if (stabSelected) View.VISIBLE else View.GONE
+        if (activePanel != ActivePanel.NONE) hideQuickWheel()
+
+        binding.tabPro.isSelected = manualSelected
+        binding.tabLut.isSelected = lutSelected
+        binding.tabStabAi.isSelected = stabSelected
+        binding.tabPro.setTextColor(ContextCompat.getColor(this, if (manualSelected) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.tabLut.setTextColor(ContextCompat.getColor(this, if (lutSelected) R.color.sc_text_primary else R.color.sc_text_secondary))
+        binding.tabStabAi.setTextColor(ContextCompat.getColor(this, if (stabSelected) R.color.sc_text_primary else R.color.sc_text_secondary))
     }
 
     private fun onPrimaryCapturePressed() {
         val settings = settingsManager.state.value
+        if (nativeCamera2StartPending || nativeCamera2PhotoPending) return
         if (settings.captureMode == CaptureMode.PHOTO) {
-            val capture = cameraEngine.imageCapture ?: return
             val is48MpCapture = settings.photoResolution == PhotoResolutionOption.MP_48
+            if (is48MpCapture) {
+                val lens = cameraEngine.getActiveLens()
+                val nativeConfig = cameraEngine.getNative48MpCaptureConfig()
+                if (lens == null || nativeConfig == null) {
+                    Toast.makeText(
+                        this,
+                        "The selected rear camera does not expose a native 48 MP JPEG output.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+
+                val displayRotation = when (windowManager.defaultDisplay.rotation) {
+                    android.view.Surface.ROTATION_90 -> 90
+                    android.view.Surface.ROTATION_180 -> 180
+                    android.view.Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                val jpegOrientation = if (lens.isFront) {
+                    (lens.sensorOrientationDeg + displayRotation) % 360
+                } else {
+                    (lens.sensorOrientationDeg - displayRotation + 360) % 360
+                }
+
+                Toast.makeText(
+                    this,
+                    "Capturing native full-resolution JPEG...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                nativeCamera2PhotoPending = true
+                cameraEngine.unbindCameraXForNativeCapture()
+                camera2ProCaptureEngine.capture48Mp(
+                    cameraId = nativeConfig.cameraId,
+                    outputSize = nativeConfig.size,
+                    maximumResolutionPixelMode = nativeConfig.maximumResolutionPixelMode,
+                    jpegOrientationDegrees = jpegOrientation
+                ) { result ->
+                    runOnUiThread {
+                        nativeCamera2PhotoPending = false
+                        if (!isFinishing && !isDestroyed) {
+                            cameraEngine.bindCamera(
+                                this,
+                                settingsManager.state.value,
+                                targetCameraId = lens.cameraId
+                            )
+                            updateActiveLensMeta()
+                        }
+
+                        result.onSuccess { photo ->
+                            val megapixels =
+                                photo.width.toLong() * photo.height.toLong() / 1_000_000.0
+                            val dimensions = String.format(
+                                java.util.Locale.US,
+                                "%dx%d • %.1f MP",
+                                photo.width,
+                                photo.height,
+                                megapixels
+                            )
+                            Toast.makeText(
+                                this,
+                                "Saved native Camera2 original • $dimensions",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            refreshGalleryThumbnail()
+                        }.onFailure { error ->
+                            Toast.makeText(
+                                this,
+                                "48 MP capture failed: ${error.localizedMessage}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                return
+            }
+
+            val capture = cameraEngine.imageCapture ?: return
             val isFront = cameraEngine.getActiveLens()?.isFront == true
             val activeLut = if (is48MpCapture) null else lutManager.getLutById(settings.selectedLutId)
             val runAiEnhancement = settings.aiPhotoEnhanceEnabled && !is48MpCapture
@@ -1017,26 +1403,49 @@ class MainActivity : AppCompatActivity() {
                 colorGradeParams.copy(beforeAfterCompare = false)
             }
 
-            Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
-            if (is48MpCapture) {
-                Toast.makeText(
-                    this,
-                    "48 MP mode saves the untouched full-resolution original; LUT and AI processing are skipped.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            photoCaptureEngine.capturePhoto(
-                imageCapture = capture,
-                executor = cameraEngine.captureExecutor,
-                activeLut = activeLut,
-                colorParams = captureColorParams,
-                aiEnhanceEnabled = runAiEnhancement,
-                isFrontCamera = isFront,
-                captureRawJpegPair = is48MpCapture &&
-                    cameraEngine.isFullSensorRawJpegCaptureEnabled()
-            ) { result ->
-                runOnUiThread {
-                    result.onSuccess { res ->
+            if (standardPhotoPending) return
+            standardPhotoPending = true
+            // Use the freshest converged AE result; the wait is short and skipped
+            // entirely when the camera has already settled.
+            cameraEngine.runWhenExposureSettled {
+                if (isFinishing || isDestroyed) {
+                    standardPhotoPending = false
+                    return@runWhenExposureSettled
+                }
+                photoCaptureEngine.capturePhoto(
+                    imageCapture = capture,
+                    executor = cameraEngine.captureExecutor,
+                    activeLut = activeLut,
+                    colorParams = captureColorParams,
+                    aiEnhanceEnabled = runAiEnhancement,
+                    isFrontCamera = isFront,
+                    captureRawJpegPair = is48MpCapture &&
+                        cameraEngine.isFullSensorRawJpegCaptureEnabled(),
+                    allowSemanticAi = settings.performanceProfile == PerformanceProfile.MAXIMUM_QUALITY,
+                    onProcessingComplete = { processingResult ->
+                        runOnUiThread {
+                            processingResult.onSuccess { processedUri ->
+                                if (processedUri != null) {
+                                    Toast.makeText(
+                                        this,
+                                        "Processed photo ready",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    refreshGalleryThumbnail()
+                                }
+                            }.onFailure { error ->
+                                Toast.makeText(
+                                    this,
+                                    "Original saved; enhancement failed: ${error.localizedMessage}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                ) { result ->
+                    runOnUiThread {
+                        standardPhotoPending = false
+                        result.onSuccess { res ->
                         val megapixels = (
                             res.capturedWidth.toLong() * res.capturedHeight.toLong() / 100_000L
                         ).toFloat() / 10f
@@ -1047,14 +1456,18 @@ class MainActivity : AppCompatActivity() {
                             res.capturedHeight,
                             megapixels
                         )
-                        val actualPixelCount =
-                            res.capturedWidth.toLong() * res.capturedHeight.toLong()
+                        val isFull48Mp = CaptureOutputValidation.is48Mp(
+                            res.capturedWidth,
+                            res.capturedHeight
+                        )
                         val msg = when {
-                            is48MpCapture && actualPixelCount < 44_000_000L ->
+                            is48MpCapture && !isFull48Mp ->
                                 "48 MP was requested, but the camera returned " + captureSize +
                                     ". The original was saved; this session did not deliver a full 48 MP frame."
                             res.rawDngUri != null ->
                                 "Saved full-sensor JPEG + DNG • " + captureSize
+                            res.processingPending ->
+                                "Photo saved • enhancing in background • " + captureSize
                             res.wasProcessed ->
                                 "Saved Original + Graded" + (if (res.aiEnhanced) " (AI+)" else "") + " • " + captureSize
                             else ->
@@ -1063,15 +1476,16 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(
                             this,
                             msg,
-                            if (is48MpCapture && actualPixelCount < 44_000_000L) {
+                            if (is48MpCapture && !isFull48Mp) {
                                 Toast.LENGTH_LONG
                             } else {
                                 Toast.LENGTH_SHORT
                             }
                         ).show()
                         refreshGalleryThumbnail()
-                    }.onFailure { err ->
-                        Toast.makeText(this, "Capture failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, "Capture failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -1086,6 +1500,148 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVideoRecording() {
         val s = settingsManager.state.value
+
+        if (s.targetFps >= 60) {
+            if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return
+
+            val lens = cameraEngine.getActiveLens()
+            val recordingSize = cameraEngine.getNative60FpsRecordingSize(s)
+            val fpsRange = cameraEngine.getNative60FpsAeRange()
+            if (lens == null || fpsRange == null) {
+                Toast.makeText(
+                    this,
+                    "Camera2 does not expose an AE range reaching 60 FPS for this lens.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+
+            if (recordingSize == null) {
+                // Some devices expose 60 FPS for the PRIVATE/SurfaceTexture
+                // preview stream but not for a separate MediaRecorder output.
+                // In that case keep CameraX + GL active and encode its frames at
+                // 60 only after the actual bound preview and session are verified.
+                val previewSize = cameraEngine.getBoundPreviewResolution()
+                val negotiatedRange = cameraEngine.getNegotiatedFrameRateRange()
+                val previewStreamSupports60 = previewSize != null &&
+                    lens.supported60FpsSizes.any {
+                        (it.width == previewSize.width && it.height == previewSize.height) ||
+                            (it.width == previewSize.height && it.height == previewSize.width)
+                    }
+                val cameraXSessionSupports60 = negotiatedRange != null &&
+                    negotiatedRange.lower <= 60 && negotiatedRange.upper >= 60
+
+                if (!previewStreamSupports60 || !cameraXSessionSupports60) {
+                    Toast.makeText(
+                        this,
+                        "No verified 60 FPS camera preview session is currently bound. Choose 30 FPS or inspect the hardware report.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+
+                Toast.makeText(
+                    this,
+                    "Using verified CameraX preview + GL recording at 60 FPS. Stabilization and LUT remain active; saved FPS will be checked.",
+                    Toast.LENGTH_LONG
+                ).show()
+                // Deliberately fall through to the existing GL/MediaCodec path.
+            } else {
+                val displayRotation = when (windowManager.defaultDisplay.rotation) {
+                    android.view.Surface.ROTATION_90 -> 90
+                    android.view.Surface.ROTATION_180 -> 180
+                    android.view.Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                val orientationHint =
+                    (lens.sensorOrientationDeg - displayRotation + 360) % 360
+
+                nativeCamera2StartPending = true
+                cameraEngine.unbindCameraXForNativeCapture()
+
+                val previewSize = cameraEngine.getNative60FpsPreviewSize()
+                val startNativeRecording: (android.view.Surface?) -> Unit = { previewSurface ->
+                    camera2ProCaptureEngine.start60FpsRecording(
+                        cameraId = lens.logicalCameraId,
+                        videoSize = recordingSize,
+                        previewSurface = previewSurface,
+                        fpsRange = fpsRange,
+                        orientationHintDegrees = orientationHint,
+                        bitrateMbps = s.videoBitrateMbps,
+                        useHevc = s.useHevc,
+                        wantAudio = s.recordAudio,
+                        onStarted = { audioEnabled, encoderName, previewAttached ->
+                            nativeCamera2StartPending = false
+                            videoRecordingEngine.markExternalRecordingStarted(
+                                width = recordingSize.width,
+                                height = recordingSize.height,
+                                fps = 60,
+                                bitrateMbps = s.videoBitrateMbps,
+                                audioEnabled = audioEnabled,
+                                encoderName = encoderName
+                            )
+                            val resolutionLabel = if (
+                                maxOf(recordingSize.width, recordingSize.height) >= 3840
+                            ) "4K" else "${minOf(recordingSize.width, recordingSize.height)}p"
+                            val fpsMessage = if (fpsRange.lower == 60) {
+                                "fixed 60 FPS"
+                            } else {
+                                "up to 60 FPS (adaptive AE ${fpsRange.lower}-${fpsRange.upper})"
+                            }
+                            val previewMessage = if (previewAttached) {
+                                "Live preview active."
+                            } else {
+                                "Camera cannot run preview and recorder together at 60 FPS; preview is paused while recording."
+                            }
+                            Toast.makeText(
+                                this,
+                                "Camera2 native ${resolutionLabel} $fpsMessage started. Hardware stabilization is used; GL Horizon Lock and LUT are bypassed. $previewMessage",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        },
+                        onError = { error ->
+                            runOnUiThread {
+                                nativeCamera2StartPending = false
+                                if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
+                                    videoRecordingEngine.markExternalRecordingFinalizing()
+                                    videoRecordingEngine.completeExternalRecording(
+                                        Result.failure(error)
+                                    ) { saved ->
+                                        handleVideoSaveResult(saved)
+                                    }
+                                }
+                                if (!isFinishing && !isDestroyed) {
+                                    cameraEngine.bindCamera(
+                                        this,
+                                        settingsManager.state.value,
+                                        targetCameraId = lens.cameraId
+                                    )
+                                    updateActiveLensMeta()
+                                }
+                                Toast.makeText(
+                                    this,
+                                    "Native 60 FPS start failed: ${error.localizedMessage}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    )
+                }
+
+                if (previewSize != null) {
+                    graphicsEngine.prepareNativeCamera2PreviewSurface(
+                        size = previewSize,
+                        rotationDegrees = orientationHint
+                    ) { surfaceResult ->
+                        startNativeRecording(surfaceResult.getOrNull())
+                    }
+                } else {
+                    startNativeRecording(null)
+                }
+                return
+            }
+        }
+
         val lens = cameraEngine.getActiveLens()
         val requestedSize: Size = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
         val actualSize = cameraEngine.getBoundPreviewResolution()
@@ -1158,21 +1714,144 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopVideoRecording() {
+        if (camera2ProCaptureEngine.isRecording) {
+            videoRecordingEngine.markExternalRecordingFinalizing()
+            camera2ProCaptureEngine.stop60FpsRecording { result ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        cameraEngine.bindCamera(
+                            this,
+                            settingsManager.state.value,
+                            targetCameraId = cameraEngine.activeCameraId.value
+                        )
+                        updateActiveLensMeta()
+                    }
+                    videoRecordingEngine.completeExternalRecording(result) { saved ->
+                        handleVideoSaveResult(saved)
+                    }
+                }
+            }
+            return
+        }
+
         videoRecordingEngine.stopRecording(
             detachSurfaceCallback = {
                 graphicsEngine.attachVideoEncoderSurface(null, 1, 1, null)
             },
-            onSaved = { res ->
-                runOnUiThread {
-                    res.onSuccess {
-                        Toast.makeText(this, "Video saved to Movies/SteadyCamPro", Toast.LENGTH_SHORT).show()
-                        refreshGalleryThumbnail()
-                    }.onFailure { err ->
-                        Toast.makeText(this, "Save failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
-                    }
-                }
+            onSaved = { result ->
+                runOnUiThread { handleVideoSaveResult(result) }
             }
         )
+    }
+
+    private fun handleVideoSaveResult(result: Result<android.net.Uri?>) {
+        result.onSuccess {
+            val report = videoRecordingEngine.lastOutputVerification
+            val message = report?.let { verified ->
+                val fpsText = verified.averageFrameRate?.let {
+                    String.format(java.util.Locale.US, "%.1f", it)
+                } ?: "--"
+                val resolutionText = if (verified.isUhd4k) {
+                    "4K UHD"
+                } else {
+                    "${verified.width}x${verified.height}"
+                }
+                when {
+                    verified.verified4k60 ->
+                        "Verified 4K 60 FPS • $fpsText FPS average"
+                    verified.requestedFps >= 60 && verified.isUhd4k ->
+                        "Saved 4K UHD • $fpsText FPS average; 60 FPS was not sustained"
+                    verified.requestedFps >= 60 ->
+                        "Saved $resolutionText • $fpsText FPS average; 60 FPS was not sustained"
+                    else ->
+                        "Video saved • $resolutionText • $fpsText FPS average"
+                }
+            } ?: "Video saved; output metadata could not be verified."
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            refreshGalleryThumbnail()
+        }.onFailure { error ->
+            Toast.makeText(
+                this,
+                "Save failed: ${error.localizedMessage}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    /**
+     * One-tap exposure tune: wait for CameraX centre metering to complete,
+     * then restore AE/unlock it and submit the scene-derived EV target.
+     */
+    private fun applyInstantAutoExposure() {
+        if (autoExposureMeteringPending) return
+        autoExposureMeteringPending = true
+        binding.btnAutoExposure.isEnabled = false
+
+        cameraEngine.triggerFocusAndMetering(
+            normalizedX = 0.5f,
+            normalizedY = 0.5f,
+            lockFocus = false
+        ) {
+            runOnUiThread {
+                autoExposureMeteringPending = false
+                binding.btnAutoExposure.isEnabled = true
+
+                // Read the newest analysis frame after metering, not the stale
+                // suggestion captured before the AE/AF metering action completed.
+                val lens = cameraEngine.getActiveLens()
+                val advice = aiEngine.results.value.exposureAdvice
+                val evStep = lens?.aeCompensationStep?.toFloat()
+                    ?.takeIf { it.isFinite() && it > 0f }
+                val range = lens?.aeCompensationRange
+                val currentIndex = manualControlsEngine.state.value.evIndex
+                val correctionIndex = if (evStep != null && range != null) {
+                    com.example.steadycam.ai.SceneExposureMeter
+                        .toAeCompensationIndexDelta(advice.suggestedEvStops, evStep)
+                } else {
+                    0
+                }
+                val targetIndex = if (range != null) {
+                    (currentIndex + correctionIndex).coerceIn(range.lower, range.upper)
+                } else {
+                    0
+                }
+
+                manualControlsEngine.update {
+                    it.copy(
+                        isAutoExposure = true,
+                        aeLocked = false,
+                        evIndex = targetIndex
+                    )
+                }
+                // The engine serializes AE-mode/unlock first, then sends the EV request.
+                cameraEngine.applyManualControlsNow(settingsManager.state.value)
+                lastAutoEvMs = System.currentTimeMillis()
+
+                binding.btnAutoExposure.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.CONFIRM
+                )
+                binding.btnAutoExposure.animate()
+                    .scaleX(1.08f)
+                    .scaleY(1.08f)
+                    .setDuration(90L)
+                    .withEndAction {
+                        binding.btnAutoExposure.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(130L)
+                            .start()
+                    }
+                    .start()
+
+                val targetEv = if (evStep != null) targetIndex * evStep else 0f
+                val evLabel = String.format(java.util.Locale.US, "%+.1f EV", targetEv)
+                Toast.makeText(
+                    this,
+                    "Auto meter · target $evLabel · ${advice.hintLabel}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     private fun cycleFlashOrTorch() {
@@ -1191,8 +1870,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSettingsDialog() {
-        if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) {
-            Toast.makeText(this, "Stop recording before changing video format settings.", Toast.LENGTH_SHORT).show()
+        if (nativeCamera2StartPending || nativeCamera2PhotoPending ||
+            videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+        ) {
+            Toast.makeText(this, "Finish the current capture before changing settings.", Toast.LENGTH_SHORT).show()
             return
         }
         SettingsSheetHelper.show(
@@ -1202,10 +1883,12 @@ class MainActivity : AppCompatActivity() {
             report = cameraEngine.capabilityReport.value,
             actualPreviewResolution = cameraEngine.getBoundPreviewResolution(),
             negotiatedFrameRateRange = cameraEngine.getNegotiatedFrameRateRange(),
-            maximumResolutionJpegAvailable = cameraEngine.isMaximumResolutionJpegAvailable(),
+            maximumResolutionJpegAvailable = cameraEngine.hasNative48MpJpegCapture(),
             fullSensorRawJpegAvailable = cameraEngine.isFullSensorRawJpegAvailable(),
             onRebindRequested = {
-                cameraEngine.bindCamera(this, settingsManager.state.value)
+                val updatedSettings = settingsManager.state.value
+                syncAiCapturePipeline(updatedSettings)
+                cameraEngine.bindCamera(this, updatedSettings)
                 updateActiveLensMeta()
             }
         )
@@ -1230,6 +1913,7 @@ class MainActivity : AppCompatActivity() {
         val capabilityReport = cameraEngine.initializeCapabilities()
         rebuildStabModeButtons()
         val startupSettings = settingsManager.state.value
+        syncAiCapturePipeline(startupSettings)
         var startupCameraId = cameraEngine.activeCameraId.value
         var startupZoom: Float? = null
         if (startupSettings.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
@@ -1256,6 +1940,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyZoomPreset(index: Int) {
+        if (index == 0) {
+            applyUltraWidePreset()
+            return
+        }
         if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
             Toast.makeText(
                 this,
@@ -1267,11 +1955,15 @@ class MainActivity : AppCompatActivity() {
         val requested = CameraZoomPresets.presetAt(index)
         val currentLens = cameraEngine.getActiveLens() ?: return
         val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
+        // For every normal rear zoom preset, use the main rear camera and let
+        // CameraX perform digital zoom. The 0.6x auxiliary route is selected
+        // only by applyUltraWidePreset().
         val targetLens = if (currentLens.isFront) {
             currentLens
         } else {
             CameraZoomPresets.bestLensForPreset(lenses, requested)
         }
+        val useMainRearZoomReference = !currentLens.isFront && requested >= 0.8f
         val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
 
         // Optical lens changes require a camera-session rebind, so only allow
@@ -1293,13 +1985,17 @@ class MainActivity : AppCompatActivity() {
                 targetLens.cameraId,
                 this,
                 settingsManager.state.value,
-                requested
+                requested,
+                opticalZoomFactorOverride = if (useMainRearZoomReference) 1.0f else null
             )
             buildLensButtons()
             updateActiveLensMeta()
             rebuildStabModeButtons()
         } else {
-            val applied = cameraEngine.setZoomRatio(requested)
+            val applied = cameraEngine.setZoomRatio(
+                requested,
+                opticalZoomFactorOverride = if (useMainRearZoomReference) 1.0f else null
+            )
             if (abs(applied - requested) > 0.04f) {
                 val actualText = String.format(java.util.Locale.US, "%.1f", applied)
                 Toast.makeText(
@@ -1311,6 +2007,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyUltraWidePreset() {
+        if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+            Toast.makeText(
+                this,
+                "Horizon Lock keeps its selected camera source. Turn it off to change zoom.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        val currentLens = cameraEngine.getActiveLens()
+        val currentZoom = manualControlsEngine.state.value.zoomRatio
+        val currentIsUltraWide = currentLens != null && !currentLens.isFront &&
+            (CameraZoomPresets.opticalFactor(currentLens) <= 0.75f ||
+                abs(currentZoom - 0.6f) <= 0.04f)
+        val isRecording = videoRecordingEngine.state.value.status != RecordingStatus.IDLE
+
+        if (isRecording) {
+            if (!currentIsUltraWide) {
+                Toast.makeText(
+                    this,
+                    "Stop recording before switching to the 0.6x ultra-wide camera.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val applied = cameraEngine.setZoomRatio(0.6f)
+            if (abs(applied - 0.6f) > 0.04f) {
+                Toast.makeText(
+                    this,
+                    "The active ultra-wide lens cannot reach exactly 0.6x.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        if (currentIsUltraWide && abs(currentZoom - 0.6f) <= 0.04f) return
+
+        // Pass the requested optical ratio into CameraEngine. It re-checks every
+        // CameraX route and binds the real ultra-wide lens rather than faking 0.6x
+        // with a clamped 1x main-camera feed.
+        cameraEngine.bindCamera(
+            this,
+            settingsManager.state.value,
+            targetCameraId = cameraEngine.activeCameraId.value,
+            initialLogicalZoomRatio = 0.6f
+        )
+    }
+
     private fun buildLensButtons() {
         binding.lensButtonsContainer.removeAllViews()
         val lenses = cameraEngine.capabilityReport.value?.lenses.orEmpty()
@@ -1318,14 +2064,30 @@ class MainActivity : AppCompatActivity() {
         for (lens in lenses) {
             val chip = TextView(this).apply {
                 text = lens.label.substringBefore(" (")
-                textSize = 11f
-                setPadding(18, 8, 18, 8)
+                textSize = 10f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                gravity = android.view.Gravity.CENTER
+                minWidth = (42 * resources.displayMetrics.density).roundToInt()
+                setPadding(
+                    (10 * resources.displayMetrics.density).roundToInt(),
+                    (7 * resources.displayMetrics.density).roundToInt(),
+                    (10 * resources.displayMetrics.density).roundToInt(),
+                    (7 * resources.displayMetrics.density).roundToInt()
+                )
+                isSelected = lens.cameraId == activeId
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_camera_chip_selector)
                 setTextColor(
                     ContextCompat.getColor(
                         this@MainActivity,
-                        if (lens.cameraId == activeId) R.color.sc_amber else R.color.sc_text_secondary
+                        if (isSelected) R.color.sc_text_primary else R.color.sc_text_secondary
                     )
                 )
+                layoutParams = LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (34 * resources.displayMetrics.density).roundToInt()
+                ).apply {
+                    marginEnd = (5 * resources.displayMetrics.density).roundToInt()
+                }
                 setOnClickListener {
                     if (videoRecordingEngine.state.value.status != RecordingStatus.IDLE) return@setOnClickListener
                     if (settingsManager.state.value.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
@@ -1419,6 +2181,7 @@ class MainActivity : AppCompatActivity() {
         aiEngine.release()
         imageEnhancementEngine.release()
         graphicsEngine.release()
+        camera2ProCaptureEngine.release()
         cameraEngine.release()
         performanceManager.release()
     }

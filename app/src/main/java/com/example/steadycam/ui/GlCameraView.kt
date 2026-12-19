@@ -24,7 +24,12 @@ class GlCameraView @JvmOverloads constructor(
     var onTapNormalized: ((Float, Float) -> Unit)? = null
     var onPinchZoomScale: ((Float) -> Unit)? = null
     var onCompareSplitDragged: ((Float) -> Unit)? = null
+    var onExposureDragSteps: ((Int) -> Unit)? = null
     var isCompareModeActive: Boolean = false
+
+    private var exposureGestureActive = false
+    private var lastExposureY = 0f
+    private var exposureStepRemainder = 0f
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -39,7 +44,17 @@ class GlCameraView @JvmOverloads constructor(
     private val tapDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onLongPress(e: MotionEvent) {
+                if (isCompareModeActive) return
+                exposureGestureActive = true
+                lastExposureY = e.y
+                exposureStepRemainder = 0f
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            }
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
                 if (width > 0 && height > 0) {
                     val nx = (e.x / width.toFloat()).coerceIn(0f, 1f)
                     val ny = (e.y / height.toFloat()).coerceIn(0f, 1f)
@@ -86,9 +101,22 @@ class GlCameraView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
+        if (scaleDetector.isInProgress) exposureGestureActive = false
 
         if (!scaleDetector.isInProgress) {
             tapDetector.onTouchEvent(event)
+
+            if (exposureGestureActive && event.actionMasked == MotionEvent.ACTION_MOVE) {
+                val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                val deltaPx = lastExposureY - event.y
+                exposureStepRemainder += deltaPx / (18f * density)
+                val steps = exposureStepRemainder.toInt()
+                if (steps != 0) {
+                    exposureStepRemainder -= steps
+                    onExposureDragSteps?.invoke(steps)
+                }
+                lastExposureY = event.y
+            }
 
             if (
                 isCompareModeActive &&
@@ -100,6 +128,13 @@ class GlCameraView @JvmOverloads constructor(
 
                 onCompareSplitDragged?.invoke(split)
             }
+        }
+
+        if (event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL
+        ) {
+            exposureGestureActive = false
+            exposureStepRemainder = 0f
         }
 
         return true

@@ -2,13 +2,13 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="oval">
-            <stroke android:width="4dp" android:color="#FFFFFFFF" />
-            <solid android:color="#22000000" />
+            <solid android:color="#14FFFFFF" />
+            <stroke android:width="4dp" android:color="#F0F3F8" />
         </shape>
     </item>
     <item android:left="8dp" android:top="8dp" android:right="8dp" android:bottom="8dp">
         <shape android:shape="oval">
-            <solid android:color="#FFFFFFFF" />
+            <solid android:color="#FFF8FAFD" />
         </shape>
     </item>
 </layer-list>

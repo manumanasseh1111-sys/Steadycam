@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraMetadata
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.media.MediaRecorder
 import android.os.Build
 import android.util.Range
 import android.util.Rational
@@ -57,15 +58,37 @@ class CameraCapabilitiesDetector(private val context: Context) {
         val logicalPhysicalPairs = mutableListOf<Pair<String, String>>()
         val ids = runCatching { manager.cameraIdList }.getOrNull() ?: return emptyList()
 
-        // First collect rear focal lengths to generate meaningful labels (0.6x / 1x / 2x etc.)
-        val rearFocalPrimary = ids.firstNotNullOfOrNull { id ->
+        // Establish the main rear camera reference using 35mm-equivalent focal
+        // length when available. Raw focal lengths alone are not comparable across
+        // sensors with different physical sizes.
+        val rearPrimaryEntry = ids.firstNotNullOfOrNull { id ->
             runCatching {
-                val c = manager.getCameraCharacteristics(id)
-                if (c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
-                    c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-                } else null
+                val chars = manager.getCameraCharacteristics(id)
+                val capabilities =
+                    chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+                val isLogicalRear = chars.get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    capabilities.contains(
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+                    )
+                if (isLogicalRear) id to chars else null
             }.getOrNull()
-        } ?: 4.7f
+        } ?: ids.firstNotNullOfOrNull { id ->
+            runCatching {
+                val chars = manager.getCameraCharacteristics(id)
+                if (chars.get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK
+                ) id to chars else null
+            }.getOrNull()
+        }
+        val rearPrimaryId = rearPrimaryEntry?.first
+        val rearPrimaryCharacteristics = rearPrimaryEntry?.second
+        val rearFocalPrimary = rearPrimaryCharacteristics
+            ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull() ?: 4.7f
+        val rearEquivalentPrimary =
+            rearPrimaryCharacteristics?.let(::equivalentFocalLength35mm)
 
         for (id in ids) {
             runCatching {
@@ -176,6 +199,24 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 } else {
                     emptyList()
                 }
+
+                // Direct CameraX VideoCapture uses a recorder-compatible camera output.
+                // Some OEMs report its stream timings differently from SurfaceTexture preview.
+                val mediaRecorderSizes = runCatching {
+                    map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                val supported60FpsRecordingSizes = if (
+                    has60FpsAeRange && map != null && mediaRecorderSizes.isNotEmpty()
+                ) {
+                    mediaRecorderSizes.filter { size ->
+                        val minFrameDurationNs = runCatching {
+                            map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+                        }.getOrDefault(Long.MAX_VALUE)
+                        minFrameDurationNs == 0L || minFrameDurationNs <= 16_700_000L
+                    }
+                } else {
+                    emptyList()
+                }
                 val regularPhotoSizes = runCatching {
                     map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
@@ -221,21 +262,36 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     maxOf(it.width, it.height) >= 3840 &&
                         minOf(it.width, it.height) >= 2160
                 }
-                val supports60Fps = supported60FpsSizes.isNotEmpty()
-                val supports4k60 = supported60FpsSizes.any {
-                    maxOf(it.width, it.height) >= 3840 &&
-                        minOf(it.width, it.height) >= 2160
-                }
+                val supports60Fps =
+                    supported60FpsSizes.isNotEmpty() || supported60FpsRecordingSizes.isNotEmpty()
+                val supports4k60 =
+                    (supported60FpsSizes + supported60FpsRecordingSizes).any {
+                        maxOf(it.width, it.height) >= 3840 &&
+                            minOf(it.width, it.height) >= 2160
+                    }
+
+                val equivalentFocal = equivalentFocalLength35mm(chars)
+                val rawFocal = focalLengths.firstOrNull() ?: rearFocalPrimary
+                val opticalFactor = when {
+                    equivalentFocal != null && rearEquivalentPrimary != null &&
+                        rearEquivalentPrimary > 0f ->
+                        equivalentFocal / rearEquivalentPrimary
+                    rawFocal > 0f && rearFocalPrimary > 0f ->
+                        rawFocal / rearFocalPrimary
+                    else -> 1f
+                }.takeIf { it.isFinite() && it > 0f } ?: 1f
 
                 val label = if (isFront) {
                     "Front (${id})"
                 } else {
-                    val f = focalLengths.firstOrNull() ?: rearFocalPrimary
-                    val ratio = f / rearFocalPrimary
                     when {
-                        id == "0" -> "1x Wide (${id})"
-                        ratio < 0.78f -> "0.6x Ultra-Wide (${id})"
-                        ratio > 1.55f -> String.format("%.1fx Tele (%s)", ratio, id)
+                        opticalFactor < 0.78f -> String.format(
+                            java.util.Locale.US, "%.1fx Ultra-Wide (%s)", opticalFactor, id
+                        )
+                        opticalFactor > 1.55f -> String.format(
+                            java.util.Locale.US, "%.1fx Tele (%s)", opticalFactor, id
+                        )
+                        id == rearPrimaryId -> "1x Wide (${id})"
                         else -> "Rear (${id})"
                     }
                 }
@@ -243,7 +299,8 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 result += CameraLensInfo(
                     cameraId = id,
                     logicalCameraId = id,
-                    equivalentFocalLength35mm = equivalentFocalLength35mm(chars),
+                    equivalentFocalLength35mm = equivalentFocal,
+                    opticalZoomFactor = opticalFactor,
                     label = label,
                     lensFacing = facing,
                     isFront = isFront,
@@ -270,6 +327,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     supportedNoiseReductionModes = noiseReductionModes,
                     supportedFpsRanges = fpsRanges,
                     supported60FpsSizes = supported60FpsSizes,
+                    supported60FpsRecordingSizes = supported60FpsRecordingSizes,
                     supportedVideoSizes = videoSizes,
                     supportedPhotoSizes = photoSizes,
                     maximumResolutionPhotoSizes = maximumResolutionPhotoSizes,
@@ -287,7 +345,6 @@ class CameraCapabilitiesDetector(private val context: Context) {
         // avoiding unsupported private/OEM camera APIs.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             logicalPhysicalPairs.distinct().forEach { (logicalId, physicalId) ->
-                if (physicalId in ids) return@forEach
                 val logicalLens = result.firstOrNull { it.cameraId == logicalId }
                     ?: return@forEach
                 val physicalLens = runCatching {
@@ -310,12 +367,14 @@ class CameraCapabilitiesDetector(private val context: Context) {
                             physicalEquivalent / logicalEquivalent
                         rawPhysicalFocal != null && rawLogicalFocal != null && rawLogicalFocal > 0f ->
                             rawPhysicalFocal / rawLogicalFocal
-                        else -> 1f
+                        else -> Float.NaN
                     }
 
                     // Only expose a genuinely wider physical module. Ignore the
                     // primary and telephoto modules, which remain on the parent lens.
-                    if (!relativeFocal.isFinite() || relativeFocal >= 0.85f) {
+                    if (!relativeFocal.isFinite() || relativeFocal <= 0f ||
+                        relativeFocal >= 0.85f
+                    ) {
                         return@runCatching null
                     }
 
@@ -330,14 +389,17 @@ class CameraCapabilitiesDetector(private val context: Context) {
                         logicalCameraId = logicalId,
                         physicalCameraId = physicalId,
                         equivalentFocalLength35mm = physicalEquivalent,
+                        opticalZoomFactor = relativeFocal,
                         focalLengthsMm = physicalFocalLengths ?: logicalLens.focalLengthsMm,
                         label = label
                     )
                 }.getOrNull()
 
-                if (physicalLens != null &&
-                    result.none { it.cameraId == physicalLens.cameraId }
-                ) {
+                if (physicalLens != null) {
+                    // Keep both routes: some CameraX implementations expose this
+                    // module as an independently selectable camera, while others
+                    // require selecting it through its logical parent.
+                    result.removeAll { it.cameraId == physicalLens.cameraId }
                     result += physicalLens
                 }
             }

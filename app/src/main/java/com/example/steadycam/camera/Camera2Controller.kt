@@ -37,7 +37,8 @@ class Camera2Controller(
         // camera session FPS is negotiated once by CameraEngine.SessionConfig.
         targetFps: Int,
         stabilizationMode: StabilizationMode,
-        captureMode: CaptureMode
+        captureMode: CaptureMode,
+        nativeDirectVideoCapture: Boolean = false
     ) {
         val extender = Camera2Interop.Extender(builder)
 
@@ -131,7 +132,10 @@ class Camera2Controller(
 
         if (lens?.supportsDeviceEis == true) {
             val eisMode =
-                if (stabilizationMode == StabilizationMode.HARDWARE_ONLY) {
+                if (
+                    stabilizationMode == StabilizationMode.HARDWARE_ONLY ||
+                    (nativeDirectVideoCapture && stabilizationMode != StabilizationMode.OFF)
+                ) {
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                 } else {
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
@@ -173,6 +177,10 @@ class Camera2Controller(
                             liveFrameDurationNs = result.get(
                                 CaptureResult.SENSOR_FRAME_DURATION
                             ),
+                            liveExposureCompensationIndex = result.get(
+                                CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION
+                            ),
+                            updatedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
                             afStateLabel = mapAfState(
                                 result.get(CaptureResult.CONTROL_AF_STATE)
                             ),
@@ -261,10 +269,8 @@ class Camera2Controller(
         noiseMode?.let {
             extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, it)
         }
-        extender.setCaptureRequestOption(
-            CaptureRequest.CONTROL_CAPTURE_INTENT,
-            CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
-        )
+        // Leave CONTROL_CAPTURE_INTENT to CameraX. Forcing STILL_CAPTURE on
+        // every request can interfere with its Zero-Shutter Lag repeating pipeline.
     }
 
     // Apply manual camera controls to the active camera.
@@ -278,6 +284,13 @@ class Camera2Controller(
 
         runCatching {
             camera.cameraControl.applyCamera2Interop {
+
+                // Keep Camera2's individual AE controls active. CONTROL_AE_MODE
+                // is ignored unless the overall control mode is AUTO.
+                setCaptureRequestOption(
+                    CaptureRequest.CONTROL_MODE,
+                    CameraMetadata.CONTROL_MODE_AUTO
+                )
 
                 // ISO and shutter speed
                 if (
@@ -310,28 +323,33 @@ class Camera2Controller(
                     )
                 }
 
-                // Autofocus or manual focus
+                // Keep the live AF mode within the modes advertised by this lens.
                 if (
                     state.isAutoFocus ||
                     lens?.supportsManualFocus != true
                 ) {
-                    val afMode =
-                        if (isVideoMode) {
-                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                        } else {
-                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                        }
-
-                    setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AF_MODE,
-                        afMode
-                    )
+                    val supportedAfModes = lens?.supportedAfModes.orEmpty()
+                    val preferredAfMode = if (isVideoMode) {
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                    } else {
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    }
+                    val autoAfMode = when {
+                        supportedAfModes.contains(preferredAfMode) -> preferredAfMode
+                        supportedAfModes.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) ->
+                            CameraMetadata.CONTROL_AF_MODE_AUTO
+                        supportedAfModes.contains(CameraMetadata.CONTROL_AF_MODE_EDOF) ->
+                            CameraMetadata.CONTROL_AF_MODE_EDOF
+                        else -> null
+                    }
+                    autoAfMode?.let {
+                        setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, it)
+                    }
                 } else {
                     setCaptureRequestOption(
                         CaptureRequest.CONTROL_AF_MODE,
                         CameraMetadata.CONTROL_AF_MODE_OFF
                     )
-
                     setCaptureRequestOption(
                         CaptureRequest.LENS_FOCUS_DISTANCE,
                         state.manualFocusDiopters

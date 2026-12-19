@@ -31,6 +31,20 @@ android {
             }
         }
     }
+    // OnePlus/OxygenOS may restrict auxiliary-camera access by package name.
+    // Keep the standard app ID for general devices and provide a OnePlus-compatible
+    // run variant using the package name commonly allowed for auxiliary cameras.
+    flavorDimensions += "cameraAccess"
+    productFlavors {
+        create("standard") {
+            dimension = "cameraAccess"
+        }
+        create("onePlusAux") {
+            dimension = "cameraAccess"
+            applicationId = "org.codeaurora.snapcam"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

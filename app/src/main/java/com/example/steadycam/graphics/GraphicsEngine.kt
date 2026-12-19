@@ -1,6 +1,7 @@
 package com.example.steadycam.graphics
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.opengl.Matrix
 import android.opengl.EGL14
@@ -89,7 +90,19 @@ class GraphicsEngine(
 
     private val combinedCameraTextureMatrix = FloatArray(16)
 
+    @Volatile
+    private var focusPreviewTransform: FocusPreviewTransform? = null
+
+    fun mapDisplayPointToCameraSurface(
+        normalizedX: Float,
+        normalizedY: Float
+    ): Pair<Float, Float>? =
+        focusPreviewTransform?.let {
+            FocusPointMapper.displayToSurface(normalizedX, normalizedY, it)
+        }
+
     private var programId = 0
+    private var drawCallCount = 0L
 
     private var uTexMatrixLoc = -1
     private var uStabMatrixLoc = -1
@@ -561,6 +574,80 @@ class GraphicsEngine(
         sensorOrientationDeg = sensorOrientation
     }
 
+    /**
+     * Exposes the GL SurfaceTexture as a native Camera2 preview target after
+     * CameraX has been unbound. Camera2 then feeds the same GL renderer, so
+     * the on-screen preview can continue while MediaRecorder receives a
+     * separate direct camera stream.
+     */
+    fun prepareNativeCamera2PreviewSurface(
+        size: Size,
+        rotationDegrees: Int,
+        onReady: (Result<Surface>) -> Unit
+    ) {
+        // Invalidate any late CameraX crop/rotation callback from the SurfaceRequest
+        // that was just released by unbindAll().
+        synchronized(this) {
+            surfaceRequestGeneration += 1L
+        }
+        start()
+        val handler = glHandler
+        val context = displayContext
+        if (handler == null || context == null) {
+            onReady(Result.failure(
+                IllegalStateException("The GL preview is not ready for a native Camera2 session.")
+            ))
+            return
+        }
+
+        handler.post {
+            try {
+                val st = surfaceTexture
+                    ?: error("The GL camera SurfaceTexture has not been initialized.")
+                st.setDefaultBufferSize(
+                    size.width.coerceAtLeast(1),
+                    size.height.coerceAtLeast(1)
+                )
+
+                // CameraX was unbound before this call, so its producer no longer
+                // owns this SurfaceTexture. Replace only the Surface wrapper.
+                cameraSurface?.release()
+                val nativeSurface = Surface(st)
+                cameraSurface = nativeSurface
+                activeCameraSize = size
+                activeCameraCropSize = size
+                val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+                cameraRotationDegrees = normalizedRotation
+                cameraXAdditionalTransform =
+                    CameraXTextureTransform.buildAdditionalTransform(
+                        bufferSize = size,
+                        cropRect = Rect(0, 0, size.width, size.height),
+                        rotationDegrees = normalizedRotation,
+                        mirroring = false,
+                        hasCameraTransform = false,
+                        sensorOrientationDegrees = 0,
+                        isFrontCamera = false
+                    )
+                loggedFrameTransform = false
+
+                val swapsAxes = sensorOrientationDeg % 180 != 0
+                val orientedWidth = if (swapsAxes) size.height else size.width
+                val orientedHeight = if (swapsAxes) size.width else size.height
+                stabilizationEngine.aspectRatio =
+                    orientedWidth.toFloat() / orientedHeight.coerceAtLeast(1)
+
+                ContextCompat.getMainExecutor(context).execute {
+                    onReady(Result.success(nativeSurface))
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Unable to prepare native Camera2 preview surface", t)
+                ContextCompat.getMainExecutor(context).execute {
+                    onReady(Result.failure(t))
+                }
+            }
+        }
+    }
+
     // ---------------------------------------------------------
     // DISPLAY SURFACE
     // ---------------------------------------------------------
@@ -573,6 +660,7 @@ class GraphicsEngine(
         requestedDisplaySurface = surface
         requestedDisplayWidth = width.coerceAtLeast(1)
         requestedDisplayHeight = height.coerceAtLeast(1)
+        if (surface == null) focusPreviewTransform = null
 
         val handler = glHandler
 
@@ -801,7 +889,8 @@ class GraphicsEngine(
                 drawQuad(
                     displayWidth,
                     displayHeight,
-                    allowBeforeAfterCompare = true
+                    allowBeforeAfterCompare = true,
+                    captureFocusTransform = true
                 )
 
                 core.swapBuffers(displayEglSurface)
@@ -859,7 +948,8 @@ class GraphicsEngine(
         viewW: Int,
         viewH: Int,
         allowBeforeAfterCompare: Boolean,
-        rotateOutput90: Boolean = false
+        rotateOutput90: Boolean = false,
+        captureFocusTransform: Boolean = false
     ) {
         // For portrait recording we encode landscape-sized pixels and set the MP4
         // orientation hint. The output is already rotated into that landscape
@@ -929,6 +1019,24 @@ class GraphicsEngine(
             vp[2].toFloat() / vp[3].toFloat()
         }
 
+        if (captureFocusTransform && !rotateOutput90 &&
+            drawAspect.isFinite() && drawAspect > 0f
+        ) {
+            val aspectScaleX = if (drawAspect >= 1f) drawAspect else 1f
+            val aspectScaleY = if (drawAspect >= 1f) 1f else 1f / drawAspect
+            focusPreviewTransform = FocusPreviewTransform(
+                viewWidth = viewW,
+                viewHeight = viewH,
+                viewportLeft = vp[0],
+                viewportBottom = vp[1],
+                viewportWidth = vp[2],
+                viewportHeight = vp[3],
+                aspectScaleX = aspectScaleX,
+                aspectScaleY = aspectScaleY,
+                stabilizationMatrix = stabMatrix.copyOf()
+            )
+        }
+
         if (drawAspect >= 1f) {
             GLES30.glUniform2f(uAspectScaleLoc, drawAspect, 1f)
         } else {
@@ -995,22 +1103,25 @@ class GraphicsEngine(
 
         val optionalShaderWorkAllowed = performanceManager.shouldRunSharpeningShader()
         val runLiveEnhancement = liveEnhancementEnabled && optionalShaderWorkAllowed
-        val sharp = if (optionalShaderWorkAllowed) {
-            if (runLiveEnhancement) maxOf(p.sharpness, 0.28f) else p.sharpness
-        } else {
-            0f
+        val sharp = when {
+            runLiveEnhancement -> maxOf(p.sharpness, 0.20f)
+            optionalShaderWorkAllowed -> p.sharpness
+            // Balanced/thermal-safe rendering keeps a small natural edge lift
+            // but avoids the stronger multi-tap sharpening path.
+            else -> minOf(p.sharpness, 0.08f)
         }
         // The same low-latency edge-aware GPU filter runs on preview and encoder
         // surfaces. A restrained denoise floor avoids hiding fine hair/fabric detail.
         val noiseReduction = if (runLiveEnhancement) {
-            maxOf(p.noiseReduction, 0.06f)
+            maxOf(p.noiseReduction, 0.03f)
         } else {
             p.noiseReduction
         }
         // Apply a small natural color lift only while live enhancement is enabled.
         // User-controlled grading remains additive and can still be dialed down.
-        val liveContrastBoost = if (runLiveEnhancement) 0.045f else 0f
-        val liveSaturationBoost = if (runLiveEnhancement) 0.055f else 0f
+        val liveContrastBoost = if (runLiveEnhancement) 0.012f else 0f
+        // Let measured scene colour pass through naturally; avoid a permanent saturation boost.
+        val liveSaturationBoost = 0f
 
         GLES30.glUniform1f(uLutIntensityLoc, p.lutIntensity)
         GLES30.glUniform1f(uContrastLoc, (p.contrast + liveContrastBoost).coerceIn(-1f, 1f))
@@ -1047,10 +1158,14 @@ class GraphicsEngine(
             4
         )
 
-        // Log any OpenGL error to help with debugging.
-        val glErr = GLES30.glGetError()
-        if (glErr != GLES30.GL_NO_ERROR) {
-            Log.e(TAG, "GL error after draw: 0x${Integer.toHexString(glErr)}")
+        // glGetError can synchronise with the driver. Sample it periodically
+        // instead of forcing a GPU/CPU round-trip on every preview/encoder frame.
+        drawCallCount++
+        if (drawCallCount % 120L == 0L) {
+            val glErr = GLES30.glGetError()
+            if (glErr != GLES30.GL_NO_ERROR) {
+                Log.e(TAG, "GL error after draw: 0x${Integer.toHexString(glErr)}")
+            }
         }
 
         GLES30.glDisableVertexAttribArray(0)

@@ -5,9 +5,11 @@ on:
     branches:
       - fix/steadycam-capability-honesty
       - fix/steadycam-device-test-round2
+      - fix/steadycam-ultrawide-horizon360-dec18
   pull_request:
     branches:
       - main
+      - fix/steadycam-capability-honesty
 
 permissions:
   contents: read
@@ -48,15 +50,15 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:testStandardDebugUnitTest :app:testOnePlusAuxDebugUnitTest
 
-      - name: Assemble debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Assemble debug variants
+        run: ./gradlew --no-daemon :app:assembleStandardDebug :app:assembleOnePlusAuxDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: steadycam-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 7
