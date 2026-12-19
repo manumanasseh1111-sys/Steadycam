@@ -1494,6 +1494,47 @@ class CameraEngine(
     }
 
     /**
+     * Return an exact MediaRecorder 4K output only when the device advertises a
+     * normal-speed stream whose minimum frame duration can sustain 30 FPS.
+     */
+    fun getNative30FpsRecordingSize(settings: CameraSettingsState): Size? {
+        if (settings.captureMode != CaptureMode.VIDEO || settings.targetFps != 30) return null
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+
+        val requested = Size(settings.resolution.width, settings.resolution.height)
+        if (maxOf(requested.width, requested.height) < 3840 ||
+            minOf(requested.width, requested.height) < 2160
+        ) return null
+
+        return lens.supported30FpsRecordingSizes.firstOrNull { size ->
+            (size.width == requested.width && size.height == requested.height) ||
+                (size.width == requested.height && size.height == requested.width)
+        }
+    }
+
+    /** Fixed 30 FPS is preferred; otherwise select the narrowest advertised range that includes 30. */
+    fun getNative30FpsAeRange(): Range<Int>? {
+        val ranges = getActiveLens()?.supportedFpsRanges.orEmpty()
+        return ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+            ?: ranges.filter { it.lower <= 30 && it.upper >= 30 }
+                .minByOrNull { it.upper - it.lower }
+    }
+
+    /** Choose a light 16:9 preview output to pair with a separate 4K MediaRecorder surface. */
+    fun getNative30FpsPreviewSize(): Size? {
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+        val sizes = lens.supportedVideoSizes
+        return sizes.firstOrNull { it.width == 1920 && it.height == 1080 }
+            ?: sizes.firstOrNull { it.width == 1080 && it.height == 1920 }
+            ?: sizes.filter {
+                maxOf(it.width, it.height) <= 1920 &&
+                    minOf(it.width, it.height) <= 1080
+            }.maxByOrNull { it.width.toLong() * it.height }
+    }
+
+    /**
      * Prefer a fixed 60-60 AE target. If only an adaptive range reaching 60
      * is exposed, use its narrowest range and let the saved MP4 verification
      * report whether the scene actually sustained 60 FPS.
