@@ -60,6 +60,7 @@ import com.example.steadycam.stabilization.HorizonLockEngine
 import com.example.steadycam.stabilization.StabilizationEngine
 import com.example.steadycam.ui.LutAdapter
 import com.example.steadycam.ui.SettingsSheetHelper
+import com.example.steadycam.ui.SideControlTool
 import com.example.steadycam.video.RecordingStatus
 import com.example.steadycam.video.VideoRecordingEngine
 import kotlinx.coroutines.Dispatchers
@@ -396,6 +397,68 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnQuickAi.setOnClickListener {
             binding.switchAiTracking.isChecked = !binding.switchAiTracking.isChecked
+        }
+
+        // The old button stacks remain in the layout as hidden compatibility
+        // views for the existing settings code. The visible UI is gesture-first.
+        binding.quickSideControls.visibility = View.GONE
+        binding.zoomRail.visibility = View.GONE
+
+        binding.sideControlWheel.onToolActivated = { tool ->
+            when (tool) {
+                SideControlTool.AE_LOCK -> binding.btnQuickLock.performClick()
+                SideControlTool.FOCUS -> {
+                    binding.btnAfMfToggle.performClick()
+                    if (activePanel != ActivePanel.MANUAL) {
+                        togglePanel(ActivePanel.MANUAL)
+                    }
+                    binding.panelManual.post {
+                        binding.panelManual.smoothScrollTo(0, binding.tvFocusLabel.top)
+                    }
+                }
+                SideControlTool.WB -> {
+                    if (activePanel != ActivePanel.MANUAL) {
+                        togglePanel(ActivePanel.MANUAL)
+                    }
+                    binding.panelManual.post {
+                        binding.panelManual.smoothScrollTo(0, binding.tvWbLabel.top)
+                    }
+                }
+                SideControlTool.ISO -> {
+                    if (activePanel != ActivePanel.MANUAL) {
+                        togglePanel(ActivePanel.MANUAL)
+                    }
+                    binding.panelManual.post {
+                        binding.panelManual.smoothScrollTo(0, binding.tvIsoLabel.top)
+                    }
+                }
+                SideControlTool.AI -> binding.btnQuickAi.performClick()
+                SideControlTool.LEVEL -> binding.btnQuickLevel.performClick()
+                SideControlTool.GRID -> binding.btnQuickGuides.performClick()
+            }
+        }
+
+        binding.zoomArcControl.onZoomChanged = { requestedZoom ->
+            val settings = settingsManager.state.value
+            if (settings.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+                binding.zoomArcControl.setZoom(manualControlsEngine.state.value.zoomRatio)
+            } else {
+                val activeLens = cameraEngine.getActiveLens()
+                val isUltraWide = activeLens != null && !activeLens.isFront &&
+                    CameraZoomPresets.opticalFactor(activeLens) <= 0.75f
+
+                when {
+                    requestedZoom <= 0.68f && !isUltraWide -> applyUltraWidePreset()
+                    requestedZoom >= 0.92f && isUltraWide -> applyZoomPreset(1)
+                    else -> {
+                        val appliedZoom = cameraEngine.setZoomRatio(
+                            requestedZoom,
+                            opticalZoomFactorOverride = if (!isUltraWide && requestedZoom >= 0.92f) 1.0f else null
+                        )
+                        binding.zoomArcControl.setZoom(appliedZoom)
+                    }
+                }
+            }
         }
 
         binding.btnZoom25x.setOnClickListener { applyZoomPreset(4) }
@@ -1030,6 +1093,10 @@ class MainActivity : AppCompatActivity() {
             StabilizationMode.HORIZON_LEVEL -> "LEVEL"
             StabilizationMode.HORIZON_LOCK -> "360°"
         }
+        // Horizon Lock owns the widest source and crop; don't let the zoom arc
+        // silently fight that fixed camera route.
+        binding.zoomArcControl.isEnabled =
+            s.stabilizationMode != StabilizationMode.HORIZON_LOCK
 
         binding.devPerfCard.visibility = if (s.showDevPerfHud) View.VISIBLE else View.GONE
         binding.btnPerfHud.setTextColor(
@@ -1112,6 +1179,11 @@ class MainActivity : AppCompatActivity() {
             "ISO $isoText  •  $shutText  •  $cameraEvText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1f×", m.zoomRatio)
+        val activeOpticalFactorForArc = CameraZoomPresets.opticalFactor(lens)
+        val visibleMaxZoom = ((lens?.maxZoomRatio ?: 10f) * activeOpticalFactorForArc)
+            .coerceIn(2f, 10f)
+        binding.zoomArcControl.setZoomRange(0.6f, visibleMaxZoom)
+        binding.zoomArcControl.setZoom(m.zoomRatio)
         val selectedZoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
         binding.btnZoom1x.isSelected = selectedZoomIndex == 1
         binding.btnZoom15x.isSelected = selectedZoomIndex == 2
