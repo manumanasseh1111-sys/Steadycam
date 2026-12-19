@@ -113,7 +113,7 @@ class ImageEnhancementEngine {
         }
         // Prefer genuine sensor detail over a crispy digital edge. Do not add
         // automatic saturation; white fur, skin and foliage should keep their hue.
-        val sharpBoost = if (faceCount > 0) 0.10f else 0.10f
+        val sharpBoost = 0.10f
         val saturationBoost = 0f
 
         val merged = baseParams.copy(
