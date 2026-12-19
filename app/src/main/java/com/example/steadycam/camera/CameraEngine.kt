@@ -907,13 +907,17 @@ class CameraEngine(
                     *activeUseCases.toTypedArray()
                 )
             }
-        } catch (bindError: Throwable) {
+        } catch (bindError: Exception) {
             // Some camera HALs cannot combine a 4K preview with even a tiny YUV
             // analysis output. Preserve 4K recording first, then fall back to the
             // camera's native AE rather than failing the entire camera session.
             if (!highResolutionVideo || imageAnalysis == null) throw bindError
 
-            Log.w(TAG, "4K + lightweight exposure analysis is unsupported; rebinding without analysis", bindError)
+            Log.w(
+                TAG,
+                "4K + lightweight exposure analysis is unsupported; rebinding without analysis",
+                bindError
+            )
             activeUseCases.remove(imageAnalysis)
             val fallbackConfig = SessionConfig.Builder(
                 *activeUseCases.toTypedArray()
