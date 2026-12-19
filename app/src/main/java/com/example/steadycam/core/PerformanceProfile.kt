@@ -18,7 +18,7 @@ enum class PerformanceProfile(
     PERFORMANCE(
         displayName = "Performance",
         description = "Prioritises 60 FPS smoothness, minimal latency, and cool thermals",
-        aiAnalysisIntervalMs = 220L,
+        aiAnalysisIntervalMs = 280L,
         targetPreviewWidth = 1280,
         targetPreviewHeight = 720,
         maxLutQuality = true,
@@ -29,18 +29,18 @@ enum class PerformanceProfile(
     BALANCED(
         displayName = "Balanced",
         description = "Optimal blend of 1080p/4K clarity, battery life, and stabilization",
-        aiAnalysisIntervalMs = 140L,
+        aiAnalysisIntervalMs = 220L,
         targetPreviewWidth = 1920,
         targetPreviewHeight = 1080,
         maxLutQuality = true,
-        enableHighQualitySharpening = true,
+        enableHighQualitySharpening = false,
         stabilizationSmoothingGain = 1.0f,
         prefer4kWhenSupported = false
     ),
     CINEMATIC(
         displayName = "Cinematic",
         description = "Prioritises 3D LUT accuracy, film grading, and smooth gyro stabilization",
-        aiAnalysisIntervalMs = 110L,
+        aiAnalysisIntervalMs = 150L,
         targetPreviewWidth = 1920,
         targetPreviewHeight = 1080,
         maxLutQuality = true,
@@ -51,7 +51,7 @@ enum class PerformanceProfile(
     MAXIMUM_QUALITY(
         displayName = "Maximum Quality",
         description = "Highest supported resolution, bitrate, AI precision, and GPU pipeline",
-        aiAnalysisIntervalMs = 75L,
+        aiAnalysisIntervalMs = 110L,
         targetPreviewWidth = 1920,
         targetPreviewHeight = 1080,
         maxLutQuality = true,
