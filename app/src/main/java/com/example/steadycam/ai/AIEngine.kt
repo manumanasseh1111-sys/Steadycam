@@ -332,50 +332,20 @@ class AIEngine(
         val p90 = percentileLuma(0.90f)
         val p95 = percentileLuma(0.95f)
 
-        // A robust highlight/median meter catches washed-out scenes that a simple
-        // mean-only threshold misses, while avoiding exposure changes for a few
-        // isolated specular pixels or a bright sky outside the central subject area.
-        val (evDelta, hint, evStops) = when {
-            highRatio >= 0.20f && p50 >= 0.45f ->
-                Triple(-6, "Severe clipping · protect highlights", -2.0f)
-            highRatio >= 0.10f ->
-                Triple(-5, "Strong highlight clipping · reduce exposure", -1.65f)
-            highRatio >= 0.045f && p95 >= 0.92f && p50 >= 0.42f ->
-                Triple(-4, "Highlights clipping · reduce exposure", -1.3f)
-            highRatio >= 0.015f && p90 >= 0.91f && p50 >= 0.48f ->
-                Triple(-3, "Bright highlights · reduce exposure", -1.0f)
-            p95 >= 0.985f && p50 >= 0.58f ->
-                Triple(-3, "Very bright scene · protect highlights", -1.0f)
-            p90 >= 0.94f && p50 >= 0.62f ->
-                Triple(-2, "Bright scene · reduce exposure", -0.7f)
-            brightRatio >= 0.32f && p50 >= 0.58f ->
-                Triple(-2, "Strong daylight · lower exposure", -0.7f)
-            p50 >= 0.73f ->
-                Triple(-4, "Very bright scene · reduce exposure", -1.25f)
-            p50 >= 0.66f || mean >= 0.70f ->
-                Triple(-3, "Bright scene · reduce exposure", -0.9f)
-            p50 >= 0.60f && p95 >= 0.94f ->
-                Triple(-2, "Bright highlights · slight exposure reduction", -0.65f)
-            lowRatio >= 0.42f && mean < 0.22f ->
-                Triple(4, "Very dark scene · lift exposure", 1.25f)
-            lowRatio >= 0.27f && mean < 0.28f ->
-                Triple(3, "Deep shadows · lift exposure", 0.9f)
-            p50 < 0.22f && mean < 0.25f ->
-                Triple(2, "Low-light scene · lift exposure", 0.65f)
-            p50 < 0.31f && highRatio < 0.04f ->
-                Triple(1, "Dark scene · gentle exposure lift", 0.35f)
-            else ->
-                Triple(0, "Balanced exposure", 0f)
-        }
-
-        return bins to SceneExposureAdvice(
+        // Use a continuous median/percentile exposure model with explicit
+        // highlight protection. The resulting EV target is later smoothed by
+        // the camera controller to avoid visible brightness pumping.
+        val advice = SceneExposureMeter.recommend(
             meanLuma = mean,
+            medianLuma = p50,
+            p90Luma = p90,
+            p95Luma = p95,
             highlightClipRatio = highRatio,
-            shadowCrushRatio = lowRatio,
-            suggestedEvDelta = evDelta,
-            hintLabel = hint,
-            suggestedEvStops = evStops
+            brightRatio = brightRatio,
+            shadowCrushRatio = lowRatio
         )
+
+        return bins to advice
     }
 
     fun release() {
