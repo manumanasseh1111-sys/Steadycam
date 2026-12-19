@@ -166,11 +166,24 @@ class MediaGalleryManager(private val context: Context) {
                 if (isProcessedVersion) "SteadyCamPro" else "SteadyCamPro/Originals"
             ).apply { mkdirs() }
             val file = File(dir, displayName)
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
+            try {
+                FileOutputStream(file).use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)) {
+                        "JPEG compression failed for $displayName."
+                    }
+                    out.flush()
+                }
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(file.absolutePath),
+                    arrayOf("image/jpeg"),
+                    null
+                )
+                return Uri.fromFile(file)
+            } catch (t: Throwable) {
+                runCatching { file.delete() }
+                throw t
             }
-            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
-            return Uri.fromFile(file)
         }
     }
 
@@ -291,9 +304,19 @@ class MediaGalleryManager(private val context: Context) {
                 "SteadyCamPro"
             ).apply { mkdirs() }
             val dest = File(dir, displayName)
-            sourceFile.copyTo(dest, overwrite = true)
-            MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
-            return Uri.fromFile(dest)
+            try {
+                sourceFile.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(dest.absolutePath),
+                    arrayOf("video/mp4"),
+                    null
+                )
+                return Uri.fromFile(dest)
+            } catch (t: Throwable) {
+                runCatching { dest.delete() }
+                throw t
+            }
         }
     }
 
