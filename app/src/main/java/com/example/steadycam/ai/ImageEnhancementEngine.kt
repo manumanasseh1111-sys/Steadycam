@@ -104,15 +104,17 @@ class ImageEnhancementEngine {
             stats.dynamicRange < 0.45f -> 0.08f
             else -> 0.035f
         }
+        // Keep luminance noise reduction restrained: strong spatial averaging
+        // erases fine fur, whiskers, hair and foliage that we want to preserve.
         val nrBoost = when {
-            stats.meanLuma < 0.22f || stats.shadowCrushRatio > 0.22f -> 0.20f
-            stats.meanLuma < 0.30f -> 0.14f
-            else -> 0.05f
+            stats.meanLuma < 0.22f || stats.shadowCrushRatio > 0.22f -> 0.12f
+            stats.meanLuma < 0.30f -> 0.08f
+            else -> 0.03f
         }
-        // Preserve natural micro-texture. Sharpening cannot repair missed focus
-        // and should not create halos around foliage or flower petals.
-        val sharpBoost = if (faceCount > 0) 0.12f else 0.16f
-        val saturationBoost = if (faceCount > 0) 0.01f else 0.015f
+        // Prefer genuine sensor detail over a crispy digital edge. Do not add
+        // automatic saturation; white fur, skin and foliage should keep their hue.
+        val sharpBoost = if (faceCount > 0) 0.10f else 0.10f
+        val saturationBoost = 0f
 
         val merged = baseParams.copy(
             shadows = (baseParams.shadows + shadowLift).coerceIn(-1f, 1f),
