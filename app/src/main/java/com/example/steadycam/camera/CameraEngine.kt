@@ -37,6 +37,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,6 +59,9 @@ class CameraEngine(
 
     private val cameraScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // Keep Camera2 AE-mode changes and CameraX EV requests in a single ordered path.
+    private val liveControlsMutex = Mutex()
 
     private val _capabilityReport =
         MutableStateFlow<DeviceCapabilityReport?>(null)
@@ -1014,23 +1019,26 @@ class CameraEngine(
 
     fun applyManualControlsNow(settings: CameraSettingsState) {
         val cam = boundCamera ?: return
-        val state = manualControlsEngine.state.value
-
         val isVideo = settings.captureMode == CaptureMode.VIDEO
 
+        // Do not race Camera2 AE_MODE/AE_LOCK updates against CameraX's EV request.
+        // Observe CameraX's future so the app verifies that the repeating preview
+        // reached the requested exposure instead of merely changing a UI value.
         cameraScope.launch {
-            runCatching {
-                camera2Controller.applyLiveManualControls(
-                    cam,
-                    state,
-                    isVideo
-                )
-            }.onFailure { error ->
-                Log.e(TAG, "Failed to apply manual camera controls", error)
+            liveControlsMutex.withLock {
+                val state = manualControlsEngine.state.value
+                runCatching {
+                    camera2Controller.applyLiveManualControls(cam, state, isVideo)
+                    if (state.isAutoExposure) {
+                        requestExposureCompensation(cam, state.evIndex, "manual controls")
+                    }
+                }.onFailure { error ->
+                    Log.e(TAG, "Failed to apply live camera controls", error)
+                }
             }
         }
 
-        cam.cameraControl.setExposureCompensationIndex(state.evIndex)
+        val state = manualControlsEngine.state.value
         val zoom = mapLogicalZoomToCamera(cam, state.zoomRatio)
         if (kotlin.math.abs(zoom.second - state.zoomRatio) > 0.001f) {
             manualControlsEngine.update { it.copy(zoomRatio = zoom.second) }
@@ -1040,6 +1048,68 @@ class CameraEngine(
 
         // Temporary safe default until flash-mode mapping is verified.
         imageCapture?.flashMode = ImageCapture.FLASH_MODE_AUTO
+    }
+
+    /**
+     * Apply EV only, without rewriting unrelated AF/AWB/AE interop options.
+     * AI metering and the EV slider use this path while the preview is adapting.
+     */
+    fun applyExposureCompensationIndex(index: Int) {
+        val cam = boundCamera ?: return
+        cameraScope.launch {
+            liveControlsMutex.withLock {
+                if (!manualControlsEngine.state.value.isAutoExposure) {
+                    Log.d(TAG, "Ignoring EV request while manual sensor exposure is active")
+                    return@withLock
+                }
+                requestExposureCompensation(cam, index, "EV-only")
+            }
+        }
+    }
+
+    private fun requestExposureCompensation(
+        cam: Camera,
+        requestedIndex: Int,
+        source: String
+    ) {
+        val exposureState = cam.cameraInfo.exposureState
+        val range = exposureState.exposureCompensationRange
+        val appliedIndex = requestedIndex.coerceIn(range.lower, range.upper)
+
+        if (appliedIndex != requestedIndex) {
+            Log.w(
+                TAG,
+                "AE EV request clamped by CameraX range $range: $requestedIndex -> $appliedIndex"
+            )
+            manualControlsEngine.update { it.copy(evIndex = appliedIndex) }
+        }
+
+        val future = runCatching {
+            cam.cameraControl.setExposureCompensationIndex(appliedIndex)
+        }.getOrElse { error ->
+            Log.e(TAG, "Unable to submit AE EV request ($source)", error)
+            return
+        }
+
+        future.addListener({
+            runCatching { future.get() }
+                .onSuccess { reachedIndex ->
+                    val live = cam.cameraInfo.exposureState
+                    Log.i(
+                        TAG,
+                        "AE EV reached: source=$source requested=$appliedIndex " +
+                            "reached=$reachedIndex current=${live.exposureCompensationIndex} " +
+                            "range=${live.exposureCompensationRange}"
+                    )
+                }
+                .onFailure { error ->
+                    Log.w(
+                        TAG,
+                        "AE EV request did not complete: source=$source target=$appliedIndex",
+                        error
+                    )
+                }
+        }, ContextCompat.getMainExecutor(context))
     }
 
     /**
