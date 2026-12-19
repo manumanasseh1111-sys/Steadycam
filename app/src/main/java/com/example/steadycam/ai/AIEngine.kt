@@ -141,12 +141,41 @@ class AIEngine(
         val rotatedW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
         val rotatedH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
 
-        val (bins, advice) = measureExposure(imageProxy)
+        // A synchronous ML Kit failure must not leak ImageProxy buffers or leave
+        // the single-flight analyser permanently busy. Some OEM image formats
+        // and low-memory states can throw before a Task is returned.
+        val startedTasks = mutableListOf<com.google.android.gms.tasks.Task<*>>()
+        val (bins, advice) = try {
+            measureExposure(imageProxy)
+        } catch (t: Throwable) {
+            abortAnalysisStart(imageProxy, startedTasks, t)
+            return
+        }
 
-        val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
-        val objTask = objectDetector!!.process(inputImage)
-        val faceTask = faceDetector!!.process(inputImage)
-        val poseTask = poseDetector!!.process(inputImage)
+        val inputImage = try {
+            InputImage.fromMediaImage(mediaImage, rotation)
+        } catch (t: Throwable) {
+            abortAnalysisStart(imageProxy, startedTasks, t)
+            return
+        }
+        val objTask = try {
+            objectDetector!!.process(inputImage).also { startedTasks.add(it) }
+        } catch (t: Throwable) {
+            abortAnalysisStart(imageProxy, startedTasks, t)
+            return
+        }
+        val faceTask = try {
+            faceDetector!!.process(inputImage).also { startedTasks.add(it) }
+        } catch (t: Throwable) {
+            abortAnalysisStart(imageProxy, startedTasks, t)
+            return
+        }
+        val poseTask = try {
+            poseDetector!!.process(inputImage).also { startedTasks.add(it) }
+        } catch (t: Throwable) {
+            abortAnalysisStart(imageProxy, startedTasks, t)
+            return
+        }
 
         Tasks.whenAllComplete(objTask, faceTask, poseTask)
             .addOnCompleteListener {
@@ -240,6 +269,34 @@ class AIEngine(
                     imageProxy.close()
                 }
             }
+    }
+
+    /**
+     * Releases the camera frame only after any ML Kit tasks already started with
+     * that frame have finished. This keeps CameraX buffers safe while ensuring
+     * one synchronous detector failure cannot stall all future analysis.
+     */
+    private fun abortAnalysisStart(
+        imageProxy: ImageProxy,
+        startedTasks: List<com.google.android.gms.tasks.Task<*>>,
+        error: Throwable
+    ) {
+        Log.e(TAG, "Unable to start ML Kit analysis for this camera frame", error)
+        val releaseFrame = {
+            isBusy.set(false)
+            runCatching { imageProxy.close() }
+        }
+        if (startedTasks.isEmpty()) {
+            releaseFrame()
+        } else {
+            runCatching {
+                Tasks.whenAllComplete(*startedTasks.toTypedArray())
+                    .addOnCompleteListener { releaseFrame() }
+            }.onFailure {
+                Log.w(TAG, "Unable to await partially-started ML Kit tasks", it)
+                releaseFrame()
+            }
+        }
     }
 
     private fun toNormalizedRect(box: Rect, imgW: Int, imgH: Int, mirrorX: Boolean): NormRect {
