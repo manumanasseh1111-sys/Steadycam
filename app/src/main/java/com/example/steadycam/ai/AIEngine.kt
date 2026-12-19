@@ -106,14 +106,14 @@ class AIEngine(
             (nowMs - lastAnalysisWallMs >= interval) && isBusy.compareAndSet(false, true)
 
         if (!shouldRunMl) {
-            if (histogramEnabled || exposureAssistEnabled) {
-                val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
-                val cur = _results.value
-                _results.value = cur.copy(
-                    histogramBins = if (histogramEnabled) bins else cur.histogramBins,
-                    exposureAdvice = advice
-                )
-            }
+            // Keep scene-metering data fresh even when automatic exposure feedback
+            // is switched off. The one-tap Auto button still needs the latest frame.
+            val (bins, advice) = computeYPlaneHistogramAndAdvice(imageProxy)
+            val cur = _results.value
+            _results.value = cur.copy(
+                histogramBins = if (histogramEnabled) bins else cur.histogramBins,
+                exposureAdvice = advice
+            )
             imageProxy.close()
             return
         }
