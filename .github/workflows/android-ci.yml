@@ -1,5 +1,11 @@
 name: Android CI
 
+# The same feature branch can trigger both push and pull_request events.
+# Keep only the newest run so parallel cleanup jobs cannot race each other.
+concurrency:
+  group: android-ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
