@@ -153,21 +153,48 @@ class VideoRecordingEngine(
             val outFile = File(context.cacheDir, "steadycam_rec_${System.currentTimeMillis()}.mp4")
             tempOutputFile = outFile
 
-            val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-            val configuredEncoder = createHardwareVideoEncoder(
-                mime = mime,
-                width = safeW,
-                height = safeH,
-                fps = fps,
-                requestedBitrateBps = bitrateBps
-            )
+            val requestedMime = if (useHevc) {
+                MediaFormat.MIMETYPE_VIDEO_HEVC
+            } else {
+                MediaFormat.MIMETYPE_VIDEO_AVC
+            }
+            val configuredEncoder = try {
+                createHardwareVideoEncoder(
+                    mime = requestedMime,
+                    width = safeW,
+                    height = safeH,
+                    fps = fps,
+                    requestedBitrateBps = bitrateBps
+                )
+            } catch (primaryError: Throwable) {
+                if (requestedMime != MediaFormat.MIMETYPE_VIDEO_HEVC) throw primaryError
+
+                // Some vendor HEVC encoders advertise a mode but reject the
+                // actual surface configuration. Fall back to hardware AVC
+                // rather than making the camera unable to record at all.
+                Log.w(TAG, "HEVC encoder configuration failed; retrying hardware AVC", primaryError)
+                try {
+                    createHardwareVideoEncoder(
+                        mime = MediaFormat.MIMETYPE_VIDEO_AVC,
+                        width = safeW,
+                        height = safeH,
+                        fps = fps,
+                        requestedBitrateBps = bitrateBps
+                    )
+                } catch (avcError: Throwable) {
+                    avcError.addSuppressed(primaryError)
+                    throw avcError
+                }
+            }
             val vEncoder = configuredEncoder.codec
             val effectiveBitrateBps = configuredEncoder.bitrateBps
-            val surface = vEncoder.createInputSurface()
-            vEncoder.start()
 
+            // Register ownership before creating/starting the input surface so
+            // cleanup can release the codec if either operation fails.
             videoEncoder = vEncoder
+            val surface = vEncoder.createInputSurface()
             inputSurface = surface
+            vEncoder.start()
 
             val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             m.setOrientationHint(orientationHintDeg)
@@ -643,6 +670,67 @@ class VideoRecordingEngine(
             } catch (t: Throwable) {
                 failures.add("${info.name}: ${t.message}")
                 runCatching { codec.release() }
+            }
+        }
+
+        // Retry with a minimal surface-input format. A number of OEM codec
+        // implementations report support but reject optional profile, BT.709,
+        // bitrate-mode or real-time priority keys during configure(). Those
+        // optional keys are quality hints, not requirements for a valid MP4.
+        for (candidate: HardwareVideoEncoderCandidate in candidates) {
+            val info = candidate.info
+            val bitrateRange = candidate.videoCapabilities.bitrateRange
+            val recommendedBps = recommendedBitrateMbps * 1_000_000
+            val fallbackBitrates = listOf(
+                desiredBitrateBps,
+                recommendedBps,
+                (recommendedBps * 3L / 4L).toInt(),
+                (recommendedBps / 2)
+            ).map { it.coerceIn(bitrateRange.lower, bitrateRange.upper) }
+                .distinct()
+
+            for (fallbackBitrate in fallbackBitrates) {
+                val codec = try {
+                    MediaCodec.createByCodecName(info.name)
+                } catch (t: Throwable) {
+                    failures.add("${info.name} basic create: ${t.message}")
+                    break
+                }
+
+                val basicFormat = MediaFormat.createVideoFormat(mime, width, height).apply {
+                    setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                    )
+                    setInteger(MediaFormat.KEY_BIT_RATE, fallbackBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+
+                try {
+                    codec.configure(
+                        basicFormat,
+                        null,
+                        null,
+                        MediaCodec.CONFIGURE_FLAG_ENCODE
+                    )
+                    Log.w(
+                        TAG,
+                        "Using compatibility encoder format: codec=${info.name}, " +
+                            "mime=$mime, size=${width}x${height}, fps=$fps, " +
+                            "bitrate=${fallbackBitrate / 1_000_000f}Mbps"
+                    )
+                    return ConfiguredVideoEncoder(
+                        codec = codec,
+                        codecName = info.name,
+                        bitrateBps = fallbackBitrate
+                    )
+                } catch (t: Throwable) {
+                    failures.add(
+                        "${info.name} basic @${fallbackBitrate / 1_000_000}Mbps: ${t.message}"
+                    )
+                    runCatching { codec.release() }
+                }
             }
         }
 
