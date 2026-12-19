@@ -285,18 +285,34 @@ class AIEngine(
         val highRatio = clippedHigh.toFloat() / n
         val lowRatio = crushedLow.toFloat() / n
 
-        // Exposure compensation is expressed in Camera2 AE-compensation indices,
-        // not EV units. Strong clipping gets a larger correction so outdoor scenes
-        // recover quickly; smaller changes preserve highlight detail without pumping.
-        val (evDelta, hint) = when {
-            highRatio > 0.35f && mean > 0.60f -> -3 to "Severe highlight clipping (strong -EV)"
-            highRatio > 0.18f && mean > 0.58f -> -2 to "Highlights clipping (-EV)"
-            highRatio > 0.10f && mean > 0.62f -> -1 to "Bright highlights (-EV)"
-            mean < 0.20f && lowRatio > 0.35f -> +2 to "Very dark scene (+EV)"
-            mean < 0.24f && lowRatio > 0.22f -> +1 to "Underexposed (+EV)"
-            mean > 0.82f -> -2 to "Very bright scene (-EV)"
-            mean > 0.74f -> -1 to "Bright scene (-EV)"
-            else -> 0 to "Balanced exposure"
+        // Separate an absolute exposure target from the old step suggestion.
+        // This avoids repeatedly adding the same correction on every analyzed frame.
+        // The exact AE index is computed later using each lens's compensation step.
+        val (evDelta, hint, evStops) = when {
+            highRatio > 0.40f && mean > 0.56f ->
+                Triple(-6, "Severe highlight clipping · protect highlights", -2.0f)
+            highRatio > 0.28f && mean > 0.54f ->
+                Triple(-5, "Strong highlight clipping · reduce exposure", -1.65f)
+            highRatio > 0.17f && mean > 0.52f ->
+                Triple(-4, "Highlights clipping · reduce exposure", -1.3f)
+            highRatio > 0.09f && mean > 0.58f ->
+                Triple(-3, "Bright highlights · reduce exposure", -0.9f)
+            mean > 0.86f ->
+                Triple(-5, "Very bright scene · reduce exposure", -1.65f)
+            mean > 0.78f ->
+                Triple(-4, "Bright scene · reduce exposure", -1.25f)
+            mean > 0.70f ->
+                Triple(-2, "Bright scene · slight exposure reduction", -0.7f)
+            lowRatio > 0.42f && mean < 0.22f ->
+                Triple(4, "Very dark scene · lift exposure", 1.25f)
+            lowRatio > 0.27f && mean < 0.28f ->
+                Triple(3, "Deep shadows · lift exposure", 0.9f)
+            mean < 0.22f ->
+                Triple(2, "Low-light scene · lift exposure", 0.65f)
+            mean < 0.31f && highRatio < 0.04f ->
+                Triple(1, "Dark scene · gentle exposure lift", 0.35f)
+            else ->
+                Triple(0, "Balanced exposure", 0f)
         }
 
         return bins to SceneExposureAdvice(
@@ -304,7 +320,8 @@ class AIEngine(
             highlightClipRatio = highRatio,
             shadowCrushRatio = lowRatio,
             suggestedEvDelta = evDelta,
-            hintLabel = hint
+            hintLabel = hint,
+            suggestedEvStops = evStops
         )
     }
 
