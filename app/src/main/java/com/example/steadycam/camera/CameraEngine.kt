@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1190,6 +1191,32 @@ class CameraEngine(
             ?: 8f).coerceAtLeast(minimum)
         val hardwareRatio = (logicalRatio / opticalFactor).coerceIn(minimum, maximum)
         return hardwareRatio to (hardwareRatio * opticalFactor)
+    }
+
+    /**
+     * Gives auto-exposure time to converge before a still is captured.
+     * The timeout is bounded so an OEM that never reports AE_CONVERGED cannot
+     * block the shutter indefinitely. Manual exposure is already deterministic.
+     */
+    fun runWhenExposureSettled(
+        maxWaitMs: Long = 650L,
+        onReady: () -> Unit
+    ) {
+        cameraScope.launch {
+            if (manualControlsEngine.state.value.isAutoExposure) {
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                while (
+                    android.os.SystemClock.elapsedRealtime() - startedAt < maxWaitMs
+                ) {
+                    val aeState = manualControlsEngine.state.value.telemetry.aeStateLabel
+                    if (aeState == "AE OK" || aeState == "AE LOCK" || aeState == "LOW LIGHT") {
+                        break
+                    }
+                    delay(40L)
+                }
+            }
+            onReady()
+        }
     }
 
     fun triggerFocusAndMetering(
