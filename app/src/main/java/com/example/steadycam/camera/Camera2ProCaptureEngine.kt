@@ -1,5 +1,6 @@
 package com.example.steadycam.camera
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
@@ -71,6 +72,7 @@ class Camera2ProCaptureEngine(
     val isRecording: Boolean get() = videoRecording
     val isPaused: Boolean get() = videoPaused
 
+    @SuppressLint("MissingPermission")
     fun capture48Mp(
         cameraId: String,
         outputSize: Size,
@@ -304,6 +306,7 @@ class Camera2ProCaptureEngine(
      * with SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION in OutputConfiguration.
      * Setting the pixel mode only on CaptureRequest is not sufficient.
      */
+    @SuppressLint("MissingPermission")
     private fun createStillCaptureSession(
         device: CameraDevice,
         surface: Surface,
@@ -361,6 +364,7 @@ class Camera2ProCaptureEngine(
         onError = onError
     )
 
+    @SuppressLint("MissingPermission")
     fun startNativeVideoRecording(
         cameraId: String,
         videoSize: Size,
@@ -533,6 +537,7 @@ class Camera2ProCaptureEngine(
         }, CAPTURE_START_TIMEOUT_MS)
     }
 
+    @SuppressLint("MissingPermission")
     private fun configureVideoSession(
         device: CameraDevice,
         recorderSurface: Surface,
@@ -705,6 +710,7 @@ class Camera2ProCaptureEngine(
      * Camera2 documents AE target FPS as a session parameter and notes that the
      * slowest configured output stream limits the actual frame rate.
      */
+    @SuppressLint("MissingPermission")
     private fun createCamera2RecordingSession(
         device: CameraDevice,
         surfaces: List<Surface>,
