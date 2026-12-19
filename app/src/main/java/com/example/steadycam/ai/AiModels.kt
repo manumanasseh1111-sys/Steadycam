@@ -42,7 +42,7 @@ data class SceneExposureAdvice(
     /** Legacy bounded AE-index suggestion retained for diagnostics. */
     val suggestedEvDelta: Int = 0,
     val hintLabel: String = "Balanced",
-    /** Absolute scene correction in EV stops. Convert with the device's AE compensation step. */
+    /** Incremental EV correction for the current frame; add it to the camera's current AE index. */
     val suggestedEvStops: Float = 0f
 )
 
