@@ -119,8 +119,21 @@ class MainActivity : AppCompatActivity() {
     ) { grants ->
         val camOk = grants[Manifest.permission.CAMERA] == true ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val legacyStorageOk = Build.VERSION.SDK_INT > Build.VERSION_CODES.P ||
+            grants[Manifest.permission.WRITE_EXTERNAL_STORAGE] == true ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         if (camOk) {
             startCameraSession()
+            if (!legacyStorageOk) {
+                Toast.makeText(
+                    this,
+                    "Storage permission denied — photos and videos cannot be saved on Android 9 and older.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             if (grants[Manifest.permission.RECORD_AUDIO] != true &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -2110,6 +2123,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestRequiredPermissions() {
         val req = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        // Public Pictures/Movies file writes on Android 9 and older still need
+        // WRITE_EXTERNAL_STORAGE. Scoped-storage Android 10+ uses MediaStore.
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            req += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }
         val missing = req.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
