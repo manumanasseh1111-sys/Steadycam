@@ -1,5 +1,6 @@
 package com.example.steadycam.ai
 
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
@@ -14,6 +15,20 @@ internal object SceneExposureMeter {
 
     private const val TARGET_MEDIAN_LUMA = 0.36f
     private const val LOG_TWO = 0.6931472f
+
+    fun toAeCompensationIndexDelta(
+        suggestedEvStops: Float,
+        compensationStep: Float
+    ): Int {
+        if (!suggestedEvStops.isFinite() ||
+            !compensationStep.isFinite() ||
+            compensationStep <= 0f
+        ) return 0
+
+        // Avoid toggling a whole camera EV step for tiny metering noise.
+        if (abs(suggestedEvStops) < compensationStep * 0.60f) return 0
+        return (suggestedEvStops / compensationStep).roundToInt()
+    }
 
     fun recommend(
         meanLuma: Float,
