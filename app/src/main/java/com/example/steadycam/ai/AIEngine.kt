@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -253,27 +254,41 @@ class AIEngine(
         val buf = plane.buffer.duplicate()
         buf.rewind()
         val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride.coerceAtLeast(1)
         val w = proxy.width
         val h = proxy.height
 
         var totalSamples = 0
         var sumLuma = 0L
         var clippedHigh = 0
+        var brightHigh = 0
         var crushedLow = 0
+
+        // The centre carries extra weight because it is usually where the subject
+        // is framed. This avoids letting a large bright sky dominate the meter.
+        val centerLeft = (w * 0.20f).toInt()
+        val centerRight = (w * 0.80f).toInt()
+        val centerTop = (h * 0.15f).toInt()
+        val centerBottom = (h * 0.85f).toInt()
 
         var y = 0
         while (y < h) {
             val rowOffset = y * rowStride
             var x = 0
             while (x < w) {
-                val idx = rowOffset + x
+                val idx = rowOffset + x * pixelStride
                 if (idx < buf.limit()) {
                     val luma = buf.get(idx).toInt() and 0xFF
-                    bins[luma ushr 2]++
-                    sumLuma += luma
-                    totalSamples++
-                    if (luma >= 245) clippedHigh++
-                    if (luma <= 15) crushedLow++
+                    val weight = if (
+                        x in centerLeft..centerRight && y in centerTop..centerBottom
+                    ) 2 else 1
+
+                    bins[luma ushr 2] += weight
+                    sumLuma += luma.toLong() * weight
+                    totalSamples += weight
+                    if (luma >= 250) clippedHigh += weight
+                    if (luma >= 230) brightHigh += weight
+                    if (luma <= 12) crushedLow += weight
                 }
                 x += 8
             }
@@ -283,33 +298,56 @@ class AIEngine(
         val n = totalSamples.coerceAtLeast(1)
         val mean = sumLuma.toFloat() / (n * 255f)
         val highRatio = clippedHigh.toFloat() / n
+        val brightRatio = brightHigh.toFloat() / n
         val lowRatio = crushedLow.toFloat() / n
 
-        // Separate an absolute exposure target from the old step suggestion.
-        // This avoids repeatedly adding the same correction on every analyzed frame.
-        // The exact AE index is computed later using each lens's compensation step.
+        fun percentileLuma(percentile: Float): Float {
+            val target = ceil(n * percentile).toInt().coerceAtLeast(1)
+            var accumulated = 0
+            for (bin in bins.indices) {
+                accumulated += bins[bin]
+                if (accumulated >= target) {
+                    return ((bin * 4 + 2).coerceAtMost(255)) / 255f
+                }
+            }
+            return 1f
+        }
+
+        val p50 = percentileLuma(0.50f)
+        val p90 = percentileLuma(0.90f)
+        val p95 = percentileLuma(0.95f)
+
+        // A robust highlight/median meter catches washed-out scenes that a simple
+        // mean-only threshold misses, while avoiding exposure changes for a few
+        // isolated specular pixels or a bright sky outside the central subject area.
         val (evDelta, hint, evStops) = when {
-            highRatio > 0.40f && mean > 0.56f ->
-                Triple(-6, "Severe highlight clipping · protect highlights", -2.0f)
-            highRatio > 0.28f && mean > 0.54f ->
+            highRatio >= 0.20f && p50 >= 0.45f ->
+                Triple(-6, "Severe clipping · protect highlights", -2.0f)
+            highRatio >= 0.10f ->
                 Triple(-5, "Strong highlight clipping · reduce exposure", -1.65f)
-            highRatio > 0.17f && mean > 0.52f ->
+            highRatio >= 0.045f && p95 >= 0.92f && p50 >= 0.42f ->
                 Triple(-4, "Highlights clipping · reduce exposure", -1.3f)
-            highRatio > 0.09f && mean > 0.58f ->
-                Triple(-3, "Bright highlights · reduce exposure", -0.9f)
-            mean > 0.86f ->
-                Triple(-5, "Very bright scene · reduce exposure", -1.65f)
-            mean > 0.78f ->
-                Triple(-4, "Bright scene · reduce exposure", -1.25f)
-            mean > 0.70f ->
-                Triple(-2, "Bright scene · slight exposure reduction", -0.7f)
-            lowRatio > 0.42f && mean < 0.22f ->
+            highRatio >= 0.015f && p90 >= 0.91f && p50 >= 0.48f ->
+                Triple(-3, "Bright highlights · reduce exposure", -1.0f)
+            p95 >= 0.985f && p50 >= 0.58f ->
+                Triple(-3, "Very bright scene · protect highlights", -1.0f)
+            p90 >= 0.94f && p50 >= 0.62f ->
+                Triple(-2, "Bright scene · reduce exposure", -0.7f)
+            brightRatio >= 0.32f && p50 >= 0.58f ->
+                Triple(-2, "Strong daylight · lower exposure", -0.7f)
+            p50 >= 0.73f ->
+                Triple(-4, "Very bright scene · reduce exposure", -1.25f)
+            p50 >= 0.66f || mean >= 0.70f ->
+                Triple(-3, "Bright scene · reduce exposure", -0.9f)
+            p50 >= 0.60f && p95 >= 0.94f ->
+                Triple(-2, "Bright highlights · slight exposure reduction", -0.65f)
+            lowRatio >= 0.42f && mean < 0.22f ->
                 Triple(4, "Very dark scene · lift exposure", 1.25f)
-            lowRatio > 0.27f && mean < 0.28f ->
+            lowRatio >= 0.27f && mean < 0.28f ->
                 Triple(3, "Deep shadows · lift exposure", 0.9f)
-            mean < 0.22f ->
+            p50 < 0.22f && mean < 0.25f ->
                 Triple(2, "Low-light scene · lift exposure", 0.65f)
-            mean < 0.31f && highRatio < 0.04f ->
+            p50 < 0.31f && highRatio < 0.04f ->
                 Triple(1, "Dark scene · gentle exposure lift", 0.35f)
             else ->
                 Triple(0, "Balanced exposure", 0f)
