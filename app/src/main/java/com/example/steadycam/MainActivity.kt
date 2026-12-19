@@ -926,6 +926,10 @@ class MainActivity : AppCompatActivity() {
                                 appendLine("Preview: ${m.previewFps} FPS | Rec: ${m.recordingFps} FPS (Drop ${m.droppedFrames})")
                                 appendLine("GPU: ${m.gpuFrameTimeMs} ms | Meter: ${m.exposureAnalysisTimeMs} ms | ML: ${m.aiInferenceTimeMs} ms")
                                 appendLine("AI interval: ${m.adaptiveAiIntervalMs} ms | Exposure assist: ${settingsManager.state.value.aiAutoExposureAssist}")
+                                val exposureAdvice = aiEngine.results.value.exposureAdvice
+                                appendLine(
+                                    "AI meter: ${String.format(java.util.Locale.US, "%+.2f EV", exposureAdvice.suggestedEvStops)} | ${exposureAdvice.hintLabel}"
+                                )
                                 appendLine("CPU: ${m.cpuUsagePercent}% | Heap: ${m.usedMemoryMb}/${m.maxMemoryMb} MB")
                                 appendLine("Thermal: ${m.thermalLevel.label} | ${m.activeResolution} @ ${m.activeBitrateMbps}M")
                                 append("Profile: ${m.activeProfile.displayName} | Sharp=${m.adaptiveSharpenEnabled}")
