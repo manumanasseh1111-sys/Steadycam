@@ -67,6 +67,28 @@ class SceneExposureMeterTest {
     }
 
     @Test
+    fun moderatelyDarkSubjectStillGetsAUsableExposureCorrection() {
+        val advice = SceneExposureMeter.recommend(
+            meanLuma = 0.31f,
+            medianLuma = 0.317f,
+            p90Luma = 0.562f,
+            p95Luma = 0.587f,
+            highlightClipRatio = 0f,
+            brightRatio = 0f,
+            shadowCrushRatio = 0.18f
+        )
+
+        val evStep = 1f / 3f
+        assertTrue(
+            "A visibly dark subject should receive a positive camera EV step",
+            SceneExposureMeter.toAeCompensationIndexDelta(
+                advice.suggestedEvStops,
+                evStep
+            ) > 0
+        )
+    }
+
+    @Test
     fun brightSceneReducesExposureToProtectHighlights() {
         val advice = SceneExposureMeter.recommend(
             meanLuma = 0.58f,
