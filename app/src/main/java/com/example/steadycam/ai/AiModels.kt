@@ -60,11 +60,21 @@ data class AiFrameResult(
         if (other !is AiFrameResult) return false
         return subjects == other.subjects &&
             lockedSubject == other.lockedSubject &&
+            histogramBins.contentEquals(other.histogramBins) &&
+            exposureAdvice == other.exposureAdvice &&
             inferenceTimeMs == other.inferenceTimeMs &&
-            modelHealthy == other.modelHealthy
+            modelHealthy == other.modelHealthy &&
+            statusNote == other.statusNote
     }
 
     override fun hashCode(): Int {
-        return subjects.hashCode() * 31 + (lockedSubject?.hashCode() ?: 0)
+        var result = subjects.hashCode()
+        result = 31 * result + (lockedSubject?.hashCode() ?: 0)
+        result = 31 * result + histogramBins.contentHashCode()
+        result = 31 * result + exposureAdvice.hashCode()
+        result = 31 * result + inferenceTimeMs.hashCode()
+        result = 31 * result + modelHealthy.hashCode()
+        result = 31 * result + statusNote.hashCode()
+        return result
     }
 }
