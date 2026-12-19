@@ -731,7 +731,7 @@ class CameraEngine(
             val zeroShutterLagSupported = !useMaximumResolutionJpeg &&
                 stillFlashMode == ImageCapture.FLASH_MODE_OFF &&
                 runCatching {
-                    provider.getCameraInfo(selector).isZslSupported
+                    provider.getCameraInfo(selector).isZslSupported()
                 }.getOrDefault(false)
 
             val captureMode = if (zeroShutterLagSupported) {
