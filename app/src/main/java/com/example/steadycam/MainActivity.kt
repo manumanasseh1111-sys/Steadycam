@@ -43,6 +43,7 @@ import com.example.steadycam.core.CaptureOutputValidation
 import com.example.steadycam.core.CameraSettingsState
 import com.example.steadycam.core.CaptureMode
 import com.example.steadycam.core.PerformanceManager
+import com.example.steadycam.core.PerformanceProfile
 import com.example.steadycam.core.PhotoResolutionOption
 import com.example.steadycam.core.StabilizationMode
 import com.example.steadycam.core.SteadyCamEvent
@@ -1380,16 +1381,13 @@ class MainActivity : AppCompatActivity() {
 
             if (standardPhotoPending) return
             standardPhotoPending = true
-            Toast.makeText(this, "Metering scene...", Toast.LENGTH_SHORT).show()
-
-            // Freeze AI EV changes while CameraX finishes AE convergence, then
-            // capture using the settled sensor exposure rather than an in-between frame.
+            // Use the freshest converged AE result; the wait is short and skipped
+            // entirely when the camera has already settled.
             cameraEngine.runWhenExposureSettled {
                 if (isFinishing || isDestroyed) {
                     standardPhotoPending = false
                     return@runWhenExposureSettled
                 }
-                Toast.makeText(this, "Capturing...", Toast.LENGTH_SHORT).show()
                 photoCaptureEngine.capturePhoto(
                     imageCapture = capture,
                     executor = cameraEngine.captureExecutor,
@@ -1398,7 +1396,28 @@ class MainActivity : AppCompatActivity() {
                     aiEnhanceEnabled = runAiEnhancement,
                     isFrontCamera = isFront,
                     captureRawJpegPair = is48MpCapture &&
-                        cameraEngine.isFullSensorRawJpegCaptureEnabled()
+                        cameraEngine.isFullSensorRawJpegCaptureEnabled(),
+                    allowSemanticAi = settings.performanceProfile == PerformanceProfile.MAXIMUM_QUALITY,
+                    onProcessingComplete = { processingResult ->
+                        runOnUiThread {
+                            processingResult.onSuccess { processedUri ->
+                                if (processedUri != null) {
+                                    Toast.makeText(
+                                        this,
+                                        "AI photo ready",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    refreshGalleryThumbnail()
+                                }
+                            }.onFailure { error ->
+                                Toast.makeText(
+                                    this,
+                                    "Original saved; enhancement failed: ${error.localizedMessage}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                 ) { result ->
                     runOnUiThread {
                         standardPhotoPending = false
@@ -1423,6 +1442,8 @@ class MainActivity : AppCompatActivity() {
                                     ". The original was saved; this session did not deliver a full 48 MP frame."
                             res.rawDngUri != null ->
                                 "Saved full-sensor JPEG + DNG • " + captureSize
+                            res.processingPending ->
+                                "Photo saved • enhancing in background • " + captureSize
                             res.wasProcessed ->
                                 "Saved Original + Graded" + (if (res.aiEnhanced) " (AI+)" else "") + " • " + captureSize
                             else ->
