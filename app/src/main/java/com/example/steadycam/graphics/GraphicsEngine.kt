@@ -624,13 +624,23 @@ class GraphicsEngine(
                         cropRect = Rect(0, 0, size.width, size.height),
                         rotationDegrees = normalizedRotation,
                         mirroring = false,
-                        hasCameraTransform = false,
-                        sensorOrientationDegrees = 0,
-                        isFrontCamera = false
+                        // Unlike the CameraX copied/GL path, this Surface is
+                        // connected directly to the Camera2 device. Its
+                        // SurfaceTexture producer matrix therefore carries the
+                        // camera sensor transform. Remove that producer transform
+                        // before applying the display-relative rotation exactly
+                        // once, matching CameraX's hasCameraTransform contract.
+                        hasCameraTransform = true,
+                        sensorOrientationDegrees = sensorOrientationDeg,
+                        isFrontCamera = isFrontCamera
                     )
                 loggedFrameTransform = false
 
-                val swapsAxes = sensorOrientationDeg % 180 != 0
+                // The stream is rotated by the final sensor-to-display
+                // transform above, not by the fixed sensor mounting angle.
+                // Using sensorOrientationDeg here breaks aspect ratio whenever
+                // display rotation cancels or changes the sensor rotation.
+                val swapsAxes = normalizedRotation % 180 != 0
                 val orientedWidth = if (swapsAxes) size.height else size.width
                 val orientedHeight = if (swapsAxes) size.width else size.height
                 stabilizationEngine.aspectRatio =
