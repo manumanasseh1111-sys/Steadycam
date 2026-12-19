@@ -7,6 +7,35 @@ import org.junit.Test
 class SceneExposureMeterTest {
 
     @Test
+    fun subStepExposureNoiseDoesNotToggleCameraEv() {
+        assertEquals(
+            0,
+            SceneExposureMeter.toAeCompensationIndexDelta(
+                suggestedEvStops = 0.15f,
+                compensationStep = 1f / 3f
+            )
+        )
+    }
+
+    @Test
+    fun meaningfulExposureCorrectionMapsToHardwareEvStep() {
+        assertEquals(
+            1,
+            SceneExposureMeter.toAeCompensationIndexDelta(
+                suggestedEvStops = 0.34f,
+                compensationStep = 1f / 3f
+            )
+        )
+        assertEquals(
+            -1,
+            SceneExposureMeter.toAeCompensationIndexDelta(
+                suggestedEvStops = -0.34f,
+                compensationStep = 1f / 3f
+            )
+        )
+    }
+
+    @Test
     fun balancedSceneDoesNotReceiveUnnecessaryExposureCorrection() {
         val advice = SceneExposureMeter.recommend(
             meanLuma = 0.36f,
