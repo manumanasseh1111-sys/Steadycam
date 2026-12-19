@@ -1103,21 +1103,22 @@ class GraphicsEngine(
         val optionalShaderWorkAllowed = performanceManager.shouldRunSharpeningShader()
         val runLiveEnhancement = liveEnhancementEnabled && optionalShaderWorkAllowed
         val sharp = if (optionalShaderWorkAllowed) {
-            if (runLiveEnhancement) maxOf(p.sharpness, 0.28f) else p.sharpness
+            if (runLiveEnhancement) maxOf(p.sharpness, 0.20f) else p.sharpness
         } else {
             0f
         }
         // The same low-latency edge-aware GPU filter runs on preview and encoder
         // surfaces. A restrained denoise floor avoids hiding fine hair/fabric detail.
         val noiseReduction = if (runLiveEnhancement) {
-            maxOf(p.noiseReduction, 0.06f)
+            maxOf(p.noiseReduction, 0.03f)
         } else {
             p.noiseReduction
         }
         // Apply a small natural color lift only while live enhancement is enabled.
         // User-controlled grading remains additive and can still be dialed down.
-        val liveContrastBoost = if (runLiveEnhancement) 0.045f else 0f
-        val liveSaturationBoost = if (runLiveEnhancement) 0.055f else 0f
+        val liveContrastBoost = if (runLiveEnhancement) 0.012f else 0f
+        // Let measured scene colour pass through naturally; avoid a permanent saturation boost.
+        val liveSaturationBoost = 0f
 
         GLES30.glUniform1f(uLutIntensityLoc, p.lutIntensity)
         GLES30.glUniform1f(uContrastLoc, (p.contrast + liveContrastBoost).coerceIn(-1f, 1f))
