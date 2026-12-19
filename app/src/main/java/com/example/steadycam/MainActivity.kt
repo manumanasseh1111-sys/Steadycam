@@ -1054,8 +1054,9 @@ class MainActivity : AppCompatActivity() {
         val fpsText = actualCameraFps?.let {
             String.format(java.util.Locale.US, "CAM %.1f FPS", it)
         } ?: "CAM FPS --"
+        val cameraEvText = m.telemetry.liveExposureCompensationIndex?.let { "AE EV $it" } ?: "AE EV --"
         binding.tvTelemetryStrip.text =
-            "ISO $isoText  •  $shutText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
+            "ISO $isoText  •  $shutText  •  $cameraEvText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1f×", m.zoomRatio)
         val selectedZoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
@@ -1111,7 +1112,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvIsoLabel.text = if (manualSensorOk) "ISO: $isoText" else "ISO: Unsupported on this lens"
         binding.tvShutterLabel.text = if (manualSensorOk) "Shutter: $shutText" else "Shutter: Unsupported on this lens"
 
-        binding.tvEvLabel.text = "Exposure Comp (EV): ${m.evIndex}"
+        val actualEv = m.telemetry.liveExposureCompensationIndex?.toString() ?: "pending"
+        binding.tvEvLabel.text = "Exposure Comp (EV): ${m.evIndex} · Camera: $actualEv"
         val manualFocusOk = lens?.supportsManualFocus == true
         binding.seekFocus.isEnabled = manualFocusOk
         binding.tvFocusLabel.text = when {
