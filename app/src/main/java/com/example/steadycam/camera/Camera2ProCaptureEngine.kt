@@ -347,7 +347,34 @@ class Camera2ProCaptureEngine(
         wantAudio: Boolean,
         onStarted: (audioEnabled: Boolean, encoderName: String, previewAttached: Boolean) -> Unit,
         onError: (Throwable) -> Unit
+    ) = startNativeVideoRecording(
+        cameraId = cameraId,
+        videoSize = videoSize,
+        targetFps = 60,
+        previewSurface = previewSurface,
+        fpsRange = fpsRange,
+        orientationHintDegrees = orientationHintDegrees,
+        bitrateMbps = bitrateMbps,
+        useHevc = useHevc,
+        wantAudio = wantAudio,
+        onStarted = onStarted,
+        onError = onError
+    )
+
+    fun startNativeVideoRecording(
+        cameraId: String,
+        videoSize: Size,
+        targetFps: Int,
+        previewSurface: Surface?,
+        fpsRange: Range<Int>,
+        orientationHintDegrees: Int,
+        bitrateMbps: Int,
+        useHevc: Boolean,
+        wantAudio: Boolean,
+        onStarted: (audioEnabled: Boolean, encoderName: String, previewAttached: Boolean) -> Unit,
+        onError: (Throwable) -> Unit
     ) {
+        require(targetFps in 1..60) { "Native recorder supports target FPS values from 1 to 60." }
         if (!busy.compareAndSet(false, true)) {
             onError(IllegalStateException("Camera is busy with another native capture."))
             return
@@ -373,10 +400,10 @@ class Camera2ProCaptureEngine(
                     CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
                 )?.toList().orEmpty()
                 if (fpsRange !in advertisedRanges ||
-                    fpsRange.lower > 60 ||
-                    fpsRange.upper < 60
+                    fpsRange.lower > targetFps ||
+                    fpsRange.upper < targetFps
                 ) {
-                    error("The selected camera does not advertise the requested 60 FPS AE range.")
+                    error("The selected camera does not advertise an AE range that includes $targetFps FPS.")
                 }
 
                 val streamMap = characteristics.get(
@@ -394,11 +421,11 @@ class Camera2ProCaptureEngine(
                     streamMap.getOutputMinFrameDuration(MediaRecorder::class.java, videoSize)
                 }.getOrDefault(Long.MAX_VALUE)
                 if (minFrameDurationNs > 0L &&
-                    minFrameDurationNs > MAX_60FPS_FRAME_DURATION_NS
+                    minFrameDurationNs > (1_000_000_000L / targetFps)
                 ) {
                     error(
                         "Camera2 reports a ${minFrameDurationNs / 1_000_000.0} ms frame duration " +
-                            "for this output, which cannot sustain 60 FPS."
+                            "for this output, which cannot sustain $targetFps FPS."
                     )
                 }
 
@@ -429,7 +456,7 @@ class Camera2ProCaptureEngine(
                 }
 
                 recorder.setVideoSize(videoSize.width, videoSize.height)
-                recorder.setVideoFrameRate(60)
+                recorder.setVideoFrameRate(targetFps)
 
                 val isUhd = maxOf(videoSize.width, videoSize.height) >= 3840 &&
                     minOf(videoSize.width, videoSize.height) >= 2160
@@ -478,7 +505,7 @@ class Camera2ProCaptureEngine(
                     override fun onDisconnected(device: CameraDevice) {
                         device.close()
                         failVideoStart(
-                            IllegalStateException("Camera disconnected before 60 FPS recording started."),
+                            IllegalStateException("Camera disconnected before $targetFps FPS recording started."),
                             onError
                         )
                     }
@@ -492,14 +519,14 @@ class Camera2ProCaptureEngine(
                     }
                 }, handler)
             } catch (t: Throwable) {
-                Log.e(TAG, "Native 60fps recording setup failed", t)
+                Log.e(TAG, "Native $targetFps fps recording setup failed", t)
                 failVideoStart(t, onError)
             }
         }
         handler.postDelayed({
             if (!videoRecording && !videoStartFailureSent.get()) {
                 failVideoStart(
-                    TimeoutException("Camera2 could not start the 60 FPS recording session within 15 seconds."),
+                    TimeoutException("Camera2 could not start the $targetFps FPS recording session within 15 seconds."),
                     onError
                 )
             }
@@ -754,10 +781,13 @@ class Camera2ProCaptureEngine(
         }
     }
 
-    fun stop60FpsRecording(onComplete: (Result<Uri?>) -> Unit) {
+    fun stop60FpsRecording(onComplete: (Result<Uri?>) -> Unit) =
+        stopNativeVideoRecording(onComplete)
+
+    fun stopNativeVideoRecording(onComplete: (Result<Uri?>) -> Unit) {
         val handler = workerHandler
         if (handler == null || !videoRecording) {
-            onComplete(Result.failure(IllegalStateException("No active native 60fps recording.")))
+            onComplete(Result.failure(IllegalStateException("No active native video recording.")))
             return
         }
         if (!videoStopRequested.compareAndSet(false, true)) {
@@ -820,7 +850,7 @@ class Camera2ProCaptureEngine(
 
     private fun failVideoStart(error: Throwable, onError: (Throwable) -> Unit) {
         if (!videoStartFailureSent.compareAndSet(false, true)) return
-        Log.e(TAG, "Native Camera2 60fps start failed", error)
+        Log.e(TAG, "Native Camera2 video start failed", error)
         videoRecording = false
         videoPaused = false
         videoStopRequested.set(false)
