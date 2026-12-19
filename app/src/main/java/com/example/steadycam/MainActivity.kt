@@ -880,30 +880,32 @@ class MainActivity : AppCompatActivity() {
                             val evStep = lens?.aeCompensationStep?.toFloat()
                                 ?.takeIf { it.isFinite() && it > 0f }
                             if (
-                                now - lastAutoEvMs > 500L &&
+                                now - lastAutoEvMs > 300L &&
                                 exposureState.isAutoExposure &&
                                 !exposureState.aeLocked &&
                                 aeRange != null &&
                                 evStep != null
                             ) {
-                                val suggestedIndex = (res.exposureAdvice.suggestedEvStops / evStep)
+                                val targetIndex = (res.exposureAdvice.suggestedEvStops / evStep)
                                     .roundToInt()
                                     .coerceIn(aeRange.lower, aeRange.upper)
 
-                                // Do not cancel highlight protection on a neutral frame.
-                                // Wait for a definite darker/brighter scene recommendation.
-                                val targetIndex = if (
-                                    res.exposureAdvice.suggestedEvStops == 0f
-                                ) exposureState.evIndex else suggestedIndex
+                                val delta = targetIndex - exposureState.evIndex
+                                // Slew toward the scene target instead of jumping
+                                // several EV steps in one frame. Large changes still
+                                // converge quickly, while small changes stay subtle.
+                                val maxStep = if (kotlin.math.abs(delta) > 3) 2 else 1
+                                val nextIndex = exposureState.evIndex +
+                                    delta.coerceIn(-maxStep, maxStep)
 
-                                if (targetIndex != exposureState.evIndex) {
+                                if (nextIndex != exposureState.evIndex) {
                                     lastAutoEvMs = now
                                     manualControlsEngine.update {
-                                        it.copy(evIndex = targetIndex)
+                                        it.copy(evIndex = nextIndex)
                                     }
-                                    // EV-only update avoids rewriting AF/AWB/AE options
-                                    // on every AI analysis frame.
-                                    cameraEngine.applyExposureCompensationIndex(targetIndex)
+                                    // Exposure-only request: do not rebuild focus or WB
+                                    // controls while the sensor is converging.
+                                    cameraEngine.applyExposureCompensationIndex(nextIndex)
                                 }
                             }
                         }
