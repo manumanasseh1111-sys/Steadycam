@@ -14,6 +14,7 @@ data class LiveCameraTelemetry(
     val liveExposureTimeNs: Long? = null,
     val liveFocusDiopters: Float? = null,
     val liveFrameDurationNs: Long? = null,
+    val liveExposureCompensationIndex: Int? = null,
     val afStateLabel: String = "AF",
     val aeStateLabel: String = "AE"
 )
