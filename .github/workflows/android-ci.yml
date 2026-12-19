@@ -116,17 +116,18 @@ jobs:
               }
             );
 
+            const targetBranch = context.payload.pull_request?.head?.ref || context.ref_name;
             const obsoleteRuns = runs.filter(run =>
               run.id !== context.runId &&
               run.id < context.runId &&
               run.name === "Android CI" &&
               run.path === ".github/workflows/android-ci.yml" &&
-              run.head_branch === context.ref_name &&
+              run.head_branch === targetBranch &&
               run.status === "completed" &&
               ["failure", "cancelled", "timed_out"].includes(run.conclusion)
             );
 
-            core.info(`Found ${obsoleteRuns.length} obsolete failed/cancelled runs for ${context.ref_name}.`);
+            core.info(`Found ${obsoleteRuns.length} obsolete failed/cancelled runs for ${targetBranch}.`);
 
             for (const run of obsoleteRuns) {
               await github.rest.actions.deleteWorkflowRun({
