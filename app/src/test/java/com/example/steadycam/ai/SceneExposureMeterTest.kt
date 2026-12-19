@@ -38,8 +38,8 @@ class SceneExposureMeterTest {
     @Test
     fun balancedSceneDoesNotReceiveUnnecessaryExposureCorrection() {
         val advice = SceneExposureMeter.recommend(
-            meanLuma = 0.36f,
-            medianLuma = 0.36f,
+            meanLuma = 0.42f,
+            medianLuma = 0.42f,
             p90Luma = 0.62f,
             p95Luma = 0.72f,
             highlightClipRatio = 0f,
