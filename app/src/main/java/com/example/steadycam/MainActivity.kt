@@ -1581,7 +1581,7 @@ class MainActivity : AppCompatActivity() {
             val lens = cameraEngine.getActiveLens()
             val requested = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
             val previewSize = cameraEngine.getBoundPreviewResolution()
-            val previewIsBelow4k = previewSize != null &&
+            val previewIsBelow4k = previewSize == null ||
                 previewSize.width.toLong() * previewSize.height <
                     requested.width.toLong() * requested.height
             if (previewIsBelow4k) {
