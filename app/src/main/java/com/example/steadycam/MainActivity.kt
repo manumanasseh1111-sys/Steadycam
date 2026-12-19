@@ -1404,7 +1404,7 @@ class MainActivity : AppCompatActivity() {
                                 if (processedUri != null) {
                                     Toast.makeText(
                                         this,
-                                        "AI photo ready",
+                                        "Processed photo ready",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                     refreshGalleryThumbnail()
