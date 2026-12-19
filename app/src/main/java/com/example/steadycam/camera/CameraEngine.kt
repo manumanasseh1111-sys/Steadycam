@@ -14,6 +14,7 @@ import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
+import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.core.SessionConfig
@@ -50,7 +51,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-@OptIn(ExperimentalCamera2Interop::class)
+@OptIn(ExperimentalCamera2Interop::class, ExperimentalZeroShutterLag::class)
 class CameraEngine(
     private val context: Context,
     private val capabilitiesDetector: CameraCapabilitiesDetector,
@@ -717,10 +718,37 @@ class CameraEngine(
         // still-capture stream bound can restrict the camera's available
         // repeating frame rate on some devices. Bind it only in PHOTO mode.
         val capture = if (settings.captureMode == CaptureMode.PHOTO) {
+            val stillControls = manualControlsEngine.state.value
+            val stillFlashMode = when (stillControls.flashMode) {
+                ImageCapture.FLASH_MODE_OFF,
+                ImageCapture.FLASH_MODE_AUTO,
+                ImageCapture.FLASH_MODE_ON -> stillControls.flashMode
+                else -> ImageCapture.FLASH_MODE_OFF
+            }
+            // ZSL uses a rolling buffer of already-captured frames, removing most
+            // shutter latency without switching to the lower-quality latency mode.
+            // CameraX requires flash OFF and a compatible camera reprocessing path.
+            val zeroShutterLagSupported = !useMaximumResolutionJpeg &&
+                stillFlashMode == ImageCapture.FLASH_MODE_OFF &&
+                runCatching {
+                    provider.getCameraInfo(selector).isZslSupported
+                }.getOrDefault(false)
+
+            val captureMode = if (zeroShutterLagSupported) {
+                ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+            } else {
+                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            }
+            Log.i(
+                TAG,
+                "Still capture mode=${if (zeroShutterLagSupported) "ZERO_SHUTTER_LAG" else "MINIMIZE_LATENCY"} " +
+                    "flash=$stillFlashMode"
+            )
+
             val captureBuilder = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
-                .setJpegQuality(100)
+                .setCaptureMode(captureMode)
+                .setFlashMode(stillFlashMode)
+                .setJpegQuality(98)
 
             // JPEG-only maximum-resolution mode. CameraX performs the
             // matching sensor-pixel-mode and stream-map configuration.
@@ -1102,7 +1130,7 @@ class CameraEngine(
         cam.cameraControl.enableTorch(state.torchEnabled)
 
         // Temporary safe default until flash-mode mapping is verified.
-        imageCapture?.flashMode = ImageCapture.FLASH_MODE_AUTO
+        imageCapture?.flashMode = state.flashMode
     }
 
     /**
@@ -1211,23 +1239,39 @@ class CameraEngine(
      * block the shutter indefinitely. Manual exposure is already deterministic.
      */
     fun runWhenExposureSettled(
-        maxWaitMs: Long = 650L,
+        maxWaitMs: Long = 180L,
         onReady: () -> Unit
     ) {
+        if (!manualControlsEngine.state.value.isAutoExposure) {
+            onReady()
+            return
+        }
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        val current = manualControlsEngine.state.value.telemetry
+        val currentIsFresh = current.updatedAtElapsedMs > 0L &&
+            now - current.updatedAtElapsedMs <= 300L
+        val currentIsSettled = current.aeStateLabel == "AE OK" ||
+            current.aeStateLabel == "AE LOCK" ||
+            current.aeStateLabel == "LOW LIGHT"
+
+        // In the common case AE is already converged before the shutter press.
+        // Do not add a fixed wait in that case: it defeats zero-shutter-lag capture.
+        if (currentIsFresh && currentIsSettled) {
+            onReady()
+            return
+        }
+
         cameraScope.launch {
-            if (manualControlsEngine.state.value.isAutoExposure) {
-                val startedAt = android.os.SystemClock.elapsedRealtime()
-                while (
-                    android.os.SystemClock.elapsedRealtime() - startedAt < maxWaitMs
-                ) {
-                    val telemetry = manualControlsEngine.state.value.telemetry
-                    val hasFreshResult = telemetry.updatedAtElapsedMs >= startedAt
-                    val aeSettled = telemetry.aeStateLabel == "AE OK" ||
-                        telemetry.aeStateLabel == "AE LOCK" ||
-                        telemetry.aeStateLabel == "LOW LIGHT"
-                    if (hasFreshResult && aeSettled) break
-                    delay(40L)
-                }
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            while (android.os.SystemClock.elapsedRealtime() - startedAt < maxWaitMs) {
+                val telemetry = manualControlsEngine.state.value.telemetry
+                val hasFreshResult = telemetry.updatedAtElapsedMs >= startedAt
+                val aeSettled = telemetry.aeStateLabel == "AE OK" ||
+                    telemetry.aeStateLabel == "AE LOCK" ||
+                    telemetry.aeStateLabel == "LOW LIGHT"
+                if (hasFreshResult && aeSettled) break
+                delay(30L)
             }
             onReady()
         }
