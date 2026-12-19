@@ -102,6 +102,7 @@ class GraphicsEngine(
         }
 
     private var programId = 0
+    private var drawCallCount = 0L
 
     private var uTexMatrixLoc = -1
     private var uStabMatrixLoc = -1
@@ -1102,10 +1103,12 @@ class GraphicsEngine(
 
         val optionalShaderWorkAllowed = performanceManager.shouldRunSharpeningShader()
         val runLiveEnhancement = liveEnhancementEnabled && optionalShaderWorkAllowed
-        val sharp = if (optionalShaderWorkAllowed) {
-            if (runLiveEnhancement) maxOf(p.sharpness, 0.20f) else p.sharpness
-        } else {
-            0f
+        val sharp = when {
+            runLiveEnhancement -> maxOf(p.sharpness, 0.20f)
+            optionalShaderWorkAllowed -> p.sharpness
+            // Balanced/thermal-safe rendering keeps a small natural edge lift
+            // but avoids the stronger multi-tap sharpening path.
+            else -> minOf(p.sharpness, 0.08f)
         }
         // The same low-latency edge-aware GPU filter runs on preview and encoder
         // surfaces. A restrained denoise floor avoids hiding fine hair/fabric detail.
@@ -1155,10 +1158,14 @@ class GraphicsEngine(
             4
         )
 
-        // Log any OpenGL error to help with debugging.
-        val glErr = GLES30.glGetError()
-        if (glErr != GLES30.GL_NO_ERROR) {
-            Log.e(TAG, "GL error after draw: 0x${Integer.toHexString(glErr)}")
+        // glGetError can synchronise with the driver. Sample it periodically
+        // instead of forcing a GPU/CPU round-trip on every preview/encoder frame.
+        drawCallCount++
+        if (drawCallCount % 120L == 0L) {
+            val glErr = GLES30.glGetError()
+            if (glErr != GLES30.GL_NO_ERROR) {
+                Log.e(TAG, "GL error after draw: 0x${Integer.toHexString(glErr)}")
+            }
         }
 
         GLES30.glDisableVertexAttribArray(0)
