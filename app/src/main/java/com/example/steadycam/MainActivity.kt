@@ -890,8 +890,12 @@ class MainActivity : AppCompatActivity() {
                                 // frame, not an absolute EV setting. Add it to the
                                 // current camera index so the loop converges instead
                                 // of repeatedly resetting exposure toward zero.
-                                val correctionIndex = (res.exposureAdvice.suggestedEvStops / evStep)
-                                    .roundToInt()
+                                val correctionIndex =
+                                    com.example.steadycam.ai.SceneExposureMeter
+                                        .toAeCompensationIndexDelta(
+                                            res.exposureAdvice.suggestedEvStops,
+                                            evStep
+                                        )
                                 val targetIndex = (exposureState.evIndex + correctionIndex)
                                     .coerceIn(aeRange.lower, aeRange.upper)
 
@@ -1749,7 +1753,8 @@ class MainActivity : AppCompatActivity() {
                 val range = lens?.aeCompensationRange
                 val currentIndex = manualControlsEngine.state.value.evIndex
                 val correctionIndex = if (evStep != null && range != null) {
-                    (advice.suggestedEvStops / evStep).roundToInt()
+                    com.example.steadycam.ai.SceneExposureMeter
+                        .toAeCompensationIndexDelta(advice.suggestedEvStops, evStep)
                 } else {
                     0
                 }
