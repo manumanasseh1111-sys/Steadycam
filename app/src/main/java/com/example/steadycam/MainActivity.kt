@@ -367,6 +367,7 @@ class MainActivity : AppCompatActivity() {
             manualControlsEngine.update { it.copy(aeLocked = !it.aeLocked) }
             cameraEngine.applyManualControlsNow(settingsManager.state.value)
         }
+        binding.btnAutoExposure.setOnClickListener { applyInstantAutoExposure() }
         binding.btnQuickLevel.setOnClickListener {
             binding.switchHorizonUi.isChecked = !binding.switchHorizonUi.isChecked
         }
@@ -874,24 +875,32 @@ class MainActivity : AppCompatActivity() {
                         if (s.aiAutoExposureAssist) {
                             val now = System.currentTimeMillis()
                             val exposureState = manualControlsEngine.state.value
+                            val lens = cameraEngine.getActiveLens()
+                            val aeRange = lens?.aeCompensationRange
+                            val evStep = lens?.aeCompensationStep?.toFloat()
+                                ?.takeIf { it.isFinite() && it > 0f }
                             if (
                                 now - lastAutoEvMs > 700L &&
                                 exposureState.isAutoExposure &&
-                                !exposureState.aeLocked
+                                !exposureState.aeLocked &&
+                                aeRange != null &&
+                                evStep != null
                             ) {
-                                val suggestedDelta = res.exposureAdvice.suggestedEvDelta
-                                // Follow the live histogram in short, bounded steps. When
-                                // the scene returns to balance, gently restore the bias to 0.
+                                // Track an absolute scene target one hardware step at a time.
+                                // This prevents the old controller from adding the same -EV
+                                // correction repeatedly until it hits the compensation limit.
+                                val targetIndex = (res.exposureAdvice.suggestedEvStops / evStep)
+                                    .roundToInt()
+                                    .coerceIn(aeRange.lower, aeRange.upper)
                                 val correction = when {
-                                    suggestedDelta != 0 -> suggestedDelta
-                                    exposureState.evIndex < 0 -> 1
-                                    exposureState.evIndex > 0 -> -1
+                                    exposureState.evIndex < targetIndex -> 1
+                                    exposureState.evIndex > targetIndex -> -1
                                     else -> 0
                                 }
                                 if (correction != 0) {
                                     lastAutoEvMs = now
                                     manualControlsEngine.update {
-                                        it.copy(evIndex = it.evIndex + correction)
+                                        it.copy(evIndex = (it.evIndex + correction).coerceIn(aeRange.lower, aeRange.upper))
                                     }
                                     cameraEngine.applyManualControlsNow(
                                         settingsManager.state.value
@@ -1684,6 +1693,69 @@ class MainActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    /**
+     * One-tap exposure tune: re-meter the centre of the live scene, restore
+     * automatic sensor exposure, release AE lock, and immediately apply the
+     * exposure target estimated from the latest Y-plane highlight/shadow analysis.
+     */
+    private fun applyInstantAutoExposure() {
+        val lens = cameraEngine.getActiveLens()
+        val advice = aiEngine.results.value.exposureAdvice
+        val evStep = lens?.aeCompensationStep?.toFloat()
+            ?.takeIf { it.isFinite() && it > 0f }
+        val range = lens?.aeCompensationRange
+
+        val targetIndex = if (evStep != null && range != null) {
+            (advice.suggestedEvStops / evStep)
+                .roundToInt()
+                .coerceIn(range.lower, range.upper)
+        } else {
+            0
+        }
+
+        // Centre-weighted AE/AF measurement is triggered before applying the
+        // calculated compensation so the camera meters the current framing.
+        cameraEngine.triggerFocusAndMetering(
+            normalizedX = 0.5f,
+            normalizedY = 0.5f,
+            lockFocus = false
+        )
+
+        manualControlsEngine.update {
+            it.copy(
+                isAutoExposure = true,
+                aeLocked = false,
+                evIndex = targetIndex
+            )
+        }
+        cameraEngine.applyManualControlsNow(settingsManager.state.value)
+        lastAutoEvMs = System.currentTimeMillis()
+
+        binding.btnAutoExposure.performHapticFeedback(
+            android.view.HapticFeedbackConstants.CONFIRM
+        )
+        binding.btnAutoExposure.animate()
+            .scaleX(1.08f)
+            .scaleY(1.08f)
+            .setDuration(90L)
+            .withEndAction {
+                binding.btnAutoExposure.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(130L)
+                    .start()
+            }
+            .start()
+
+        val appliedEv = if (evStep != null) targetIndex * evStep else 0f
+        val evLabel = String.format(java.util.Locale.US, "%+.1f EV", appliedEv)
+        Toast.makeText(
+            this,
+            "Auto adjust · $evLabel · ${advice.hintLabel}",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun cycleFlashOrTorch() {
