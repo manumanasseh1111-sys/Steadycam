@@ -1597,8 +1597,7 @@ class MainActivity : AppCompatActivity() {
             val previewIsBelow4k = previewSize == null ||
                 previewSize.width.toLong() * previewSize.height <
                     requested.width.toLong() * requested.height
-            if (previewIsBelow4k) {
-                startNative4k30Recording(s, lens)
+            if (previewIsBelow4k && startNative4k30Recording(s, lens)) {
                 return
             }
         }
@@ -1826,11 +1825,11 @@ class MainActivity : AppCompatActivity() {
     private fun startNative4k30Recording(
         settings: CameraSettingsState,
         lens: CameraLensInfo?
-    ) {
-        if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return
+    ): Boolean {
+        if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return true
         val activeLens = lens ?: run {
-            Toast.makeText(this, "No active camera is available for 4K recording.", Toast.LENGTH_LONG).show()
-            return
+            Toast.makeText(this, "No active camera is available for native 4K. Using the active preview stream instead.", Toast.LENGTH_LONG).show()
+            return false
         }
 
         if (settings.stabilizationMode == StabilizationMode.HORIZON_LOCK ||
@@ -1839,10 +1838,10 @@ class MainActivity : AppCompatActivity() {
         ) {
             Toast.makeText(
                 this,
-                "This camera's live preview is below 4K. True 4K30 uses the native recorder and cannot apply GL Horizon/Gyro stabilization. Switch to OIS or OFF to record native 4K.",
+                "Native 4K bypasses GL Horizon/Gyro stabilization. Recording with the active preview resolution so your selected stabilization remains enabled.",
                 Toast.LENGTH_LONG
             ).show()
-            return
+            return false
         }
 
         val recordingSize = cameraEngine.getNative30FpsRecordingSize(settings)
@@ -1850,10 +1849,10 @@ class MainActivity : AppCompatActivity() {
         if (recordingSize == null || fpsRange == null) {
             Toast.makeText(
                 this,
-                "The camera does not expose a native 4K MediaRecorder stream at 30 FPS. Recording was stopped instead of silently saving 1080p.",
+                "Native 4K30 is not exposed by this camera. Recording with the active preview stream instead.",
                 Toast.LENGTH_LONG
             ).show()
-            return
+            return false
         }
 
         val displayRotation = when (windowManager.defaultDisplay.rotation) {
@@ -1938,6 +1937,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             startNativeRecording(null)
         }
+        return true
     }
 
     private fun stopVideoRecording() {
