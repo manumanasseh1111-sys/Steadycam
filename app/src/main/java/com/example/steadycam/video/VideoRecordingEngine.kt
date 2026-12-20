@@ -742,6 +742,18 @@ class VideoRecordingEngine(
     }
 
     private fun setupAndStartAudio() {
+        // Audio permission can be revoked after startRecording() checked it.
+        // Recheck here, immediately before constructing AudioRecord.
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            hasAudioTrack = false
+            Log.i(TAG, "Microphone permission is unavailable; recording video without audio.")
+            return
+        }
+
         val sampleRate = 48000
         val channelCount = 1
         val minBuf = AudioRecord.getMinBufferSize(
@@ -750,13 +762,19 @@ class VideoRecordingEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.CAMCORDER,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.CAMCORDER,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (securityException: SecurityException) {
+            hasAudioTrack = false
+            Log.w(TAG, "Microphone permission changed before audio capture could start.", securityException)
+            return
+        }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
             hasAudioTrack = false
