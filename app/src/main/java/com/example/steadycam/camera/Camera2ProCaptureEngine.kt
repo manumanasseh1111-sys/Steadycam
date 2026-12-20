@@ -26,6 +26,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.example.steadycam.gallery.MediaGalleryManager
 import java.io.File
@@ -318,18 +319,7 @@ class Camera2ProCaptureEngine(
             check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 "Maximum-resolution JPEG requires Android 12 or newer."
             }
-            val output = OutputConfiguration(surface).apply {
-                addSensorPixelModeUsed(
-                    CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
-                )
-            }
-            val configuration = SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR,
-                listOf(output),
-                Executor { command -> handler.post(command) },
-                callback
-            )
-            device.createCaptureSession(configuration)
+            createMaximumResolutionCaptureSession(device, surface, handler, callback)
         } else {
             device.createCaptureSession(
                 listOf(surface),
@@ -337,6 +327,27 @@ class Camera2ProCaptureEngine(
                 handler
             )
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun createMaximumResolutionCaptureSession(
+        device: CameraDevice,
+        surface: Surface,
+        handler: Handler,
+        callback: CameraCaptureSession.StateCallback
+    ) {
+        val output = OutputConfiguration(surface).apply {
+            addSensorPixelModeUsed(
+                CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+            )
+        }
+        val configuration = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            listOf(output),
+            Executor { command -> handler.post(command) },
+            callback
+        )
+        device.createCaptureSession(configuration)
     }
 
     fun start60FpsRecording(
