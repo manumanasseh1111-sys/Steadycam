@@ -316,8 +316,10 @@ class Camera2ProCaptureEngine(
         callback: CameraCaptureSession.StateCallback
     ) {
         if (maximumResolutionPixelMode) {
-            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                "Maximum-resolution JPEG requires Android 12 or newer."
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                throw UnsupportedOperationException(
+                    "Maximum-resolution JPEG requires Android 12 or newer."
+                )
             }
             createMaximumResolutionCaptureSession(device, surface, handler, callback)
         } else {
