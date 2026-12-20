@@ -211,12 +211,20 @@ class VideoRecordingEngine(
             accumulatedDurationMs = 0L
             activeSegmentStartWallMs = SystemClock.elapsedRealtime()
 
-            if (hasAudioTrack) {
-                setupAndStartAudio()
-            }
-
+            // Mark the video pipeline active before starting the audio worker.
+            // Otherwise the worker can run immediately, see isRecordingFlag=false,
+            // exit, and leave the muxer waiting for an audio format forever.
             isPausedFlag.set(false)
             isRecordingFlag.set(true)
+            if (hasAudioTrack) {
+                runCatching { setupAndStartAudio() }
+                    .onFailure { audioError ->
+                        Log.w(TAG, "Audio setup failed; continuing with video-only recording.", audioError)
+                        releaseAudioResources()
+                        hasAudioTrack = false
+                    }
+            }
+
             performanceManager.resetRecordingCounters()
             performanceManager.setVideoStreamInfo(
                 "${safeW}x${safeH}@${fps} (${configuredEncoder.codecName})",
@@ -236,6 +244,8 @@ class VideoRecordingEngine(
             onSurfaceReady(surface)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to start recording", t)
+            isRecordingFlag.set(false)
+            isPausedFlag.set(false)
             cleanupResources()
             _state.value = RecordingUiState(status = RecordingStatus.IDLE)
             onError(t)
@@ -781,6 +791,10 @@ class VideoRecordingEngine(
             return
         }
 
+        // Keep ownership as soon as each resource is created so a later
+        // codec/configuration failure can still release the partial setup.
+        audioRecord = record
+
         val audioFormat = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC,
             sampleRate,
@@ -792,11 +806,10 @@ class VideoRecordingEngine(
         }
 
         val aEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        audioEncoder = aEncoder
         aEncoder.configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         aEncoder.start()
 
-        audioRecord = record
-        audioEncoder = aEncoder
         record.startRecording()
 
         audioThread = Thread({
@@ -938,28 +951,30 @@ class VideoRecordingEngine(
                     drainVideoEncoder(ve, endOfStream = true)
                 }
                 synchronized(muxerLock) {
-                    if (muxerStarted) {
-                        runCatching { muxer?.stop() }
+                    check(muxerStarted && videoTrackIndex >= 0) {
+                        "No video frames reached the MP4 muxer. Check the camera preview and encoder surface."
                     }
-                    runCatching { muxer?.release() }
+                    muxer?.stop()
+                    muxer?.release()
                     muxer = null
+                    muxerStarted = false
                 }
 
                 val temp = tempOutputFile
-                if (temp != null && temp.exists() && temp.length() > 1024L) {
-                    lastOutputVerification = inspectVideoOutput(temp, activeRequestedFps)
-                    lastOutputVerification?.let { report ->
-                        Log.i(
-                            TAG,
-                            "Saved video verified: ${report.width}x${report.height}, " +
-                                "frames=${report.frameCount}, averageFps=${report.averageFrameRate}"
-                        )
-                    } ?: Log.w(TAG, "Saved video metadata could not be verified")
-                    savedUri = galleryManager.saveVideoFile(
-                        sourceFile = temp,
-                        displayName = "SC_VID_${System.currentTimeMillis()}.mp4"
+                    ?.takeIf { it.exists() && it.length() > 1024L }
+                    ?: error("The recorder produced an empty MP4. No video frames were encoded.")
+                lastOutputVerification = inspectVideoOutput(temp, activeRequestedFps)
+                lastOutputVerification?.let { report ->
+                    Log.i(
+                        TAG,
+                        "Saved video verified: ${report.width}x${report.height}, " +
+                            "frames=${report.frameCount}, averageFps=${report.averageFrameRate}"
                     )
-                }
+                } ?: Log.w(TAG, "Saved video metadata could not be verified")
+                savedUri = galleryManager.saveVideoFile(
+                    sourceFile = temp,
+                    displayName = "SC_VID_${System.currentTimeMillis()}.mp4"
+                ) ?: error("The MP4 was encoded but could not be copied into the gallery.")
             } catch (t: Throwable) {
                 Log.e(TAG, "Error stopping recording", t)
                 failure = t
@@ -1128,7 +1143,7 @@ class VideoRecordingEngine(
         }
     }
 
-    private fun cleanupResources() {
+    private fun releaseAudioResources() {
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
@@ -1136,6 +1151,14 @@ class VideoRecordingEngine(
         runCatching { audioEncoder?.stop() }
         runCatching { audioEncoder?.release() }
         audioEncoder = null
+
+        audioThread = null
+    }
+
+    private fun cleanupResources() {
+        isRecordingFlag.set(false)
+        isPausedFlag.set(false)
+        releaseAudioResources()
 
         runCatching { videoEncoder?.stop() }
         runCatching { videoEncoder?.release() }
