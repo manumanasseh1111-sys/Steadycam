@@ -1088,14 +1088,14 @@ class MainActivity : AppCompatActivity() {
         )
 
         val lens = cameraEngine.getActiveLens()
-        // Display the selected recording preset. CameraX preview dimensions can
-        // be smaller than the native recorder output and must not rewrite the
-        // selected 4K label in the UI.
-        val requestedSize = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
-        val resolvedSize = requestedSize
-        val longSide = maxOf(resolvedSize.width, resolvedSize.height)
-        val shortSide = minOf(resolvedSize.width, resolvedSize.height)
-        val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
+        // Show the user's selected recording preset, not CameraX's negotiated
+        // preview stream. A 4K request can use a smaller preview while the native
+        // Camera2 MediaRecorder receives the full 3840x2160 output.
+        val resShort = when (s.resolution) {
+            com.example.steadycam.core.VideoResolutionOption.UHD_4K -> "4K"
+            com.example.steadycam.core.VideoResolutionOption.FHD_1080P -> "1080p"
+            com.example.steadycam.core.VideoResolutionOption.HD_720P -> "720p"
+        }
         binding.btnResFpsPill.text = "$resShort\n${s.targetFps} FPS"
 
         binding.btnStabPill.text = when (s.stabilizationMode) {
@@ -1592,11 +1592,14 @@ class MainActivity : AppCompatActivity() {
             com.example.steadycam.core.VideoResolutionOption.UHD_4K
         ) {
             val lens = cameraEngine.getActiveLens()
-            val requested = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
             val previewSize = cameraEngine.getBoundPreviewResolution()
             val previewIsBelow4k = previewSize == null ||
-                previewSize.width.toLong() * previewSize.height <
-                    requested.width.toLong() * requested.height
+                maxOf(previewSize.width, previewSize.height) < 3840 ||
+                minOf(previewSize.width, previewSize.height) < 2160
+            // Compare the negotiated preview against the actual 4K preset, not
+            // resolvePreviewOrRecordingSize(), which deliberately falls back to
+            // smaller preview sizes and previously caused this native path to
+            // be skipped on devices reporting e.g. 3108x1748.
             if (previewIsBelow4k && startNative4k30Recording(s, lens)) {
                 return
             }
