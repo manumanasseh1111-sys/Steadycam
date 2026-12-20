@@ -1129,8 +1129,13 @@ class CameraEngine(
         cam.cameraControl.setZoomRatio(zoom.first)
         cam.cameraControl.enableTorch(state.torchEnabled)
 
-        // Temporary safe default until flash-mode mapping is verified.
-        imageCapture?.flashMode = state.flashMode
+        val stillFlashMode = when (state.flashMode) {
+            ImageCapture.FLASH_MODE_OFF,
+            ImageCapture.FLASH_MODE_AUTO,
+            ImageCapture.FLASH_MODE_ON -> state.flashMode
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        imageCapture?.flashMode = stillFlashMode
     }
 
     /**
