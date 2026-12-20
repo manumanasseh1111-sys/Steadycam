@@ -102,6 +102,9 @@ jobs:
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
+        # Artifact storage quota can be exhausted even after successful builds.
+        # Keep missing downloadable APK artifacts from marking code verification red.
+        continue-on-error: true
         with:
           name: steadycam-debug-apk
           path: app/build/outputs/apk/**/*.apk
