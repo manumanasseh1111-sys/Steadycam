@@ -233,18 +233,20 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 } else {
                     emptyList()
                 }
-                // Constrained high-speed sessions advertise their own valid size/FPS
-                // combinations. Their frame-duration metadata is not always reflected
-                // in the regular AE ranges, so include these exact MediaRecorder sizes
-                // and let Camera2 createConstrainedHighSpeedCaptureSession validate them.
+                // Constrained high-speed sessions have a separate, authoritative
+                // size/FPS table. Several vendor HALs (including some OnePlus builds)
+                // omit these modes from getOutputSizes(MediaRecorder::class.java),
+                // even though Camera2 accepts a recorder surface in the constrained
+                // high-speed session. Do not intersect the high-speed list with the
+                // regular MediaRecorder list or valid 4K60 modes disappear before
+                // Camera2 gets a chance to configure and validate them.
                 val constrained60FpsRecorderSizes = if (
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && map != null
                 ) {
                     map.highSpeedVideoSizes.filter { size ->
-                        mediaRecorderSizes.any { it.width == size.width && it.height == size.height } &&
-                            map.getHighSpeedVideoFpsRangesFor(size).any { range ->
-                                range.lower <= 60 && range.upper >= 60
-                            }
+                        map.getHighSpeedVideoFpsRangesFor(size).any { range ->
+                            range.lower <= 60 && range.upper >= 60
+                        }
                     }
                 } else {
                     emptyList()
