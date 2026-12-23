@@ -186,19 +186,20 @@ object SettingsSheetHelper {
         }
         val hasNativeAe60Range = hasFixed60AeRange || hasAdaptive60AeRange
         rb60.text = when {
+            can60AtCurrentResolution && constrainedSessionHas60 && !hasNativeAe60Range ->
+                "Native constrained high-speed 60 FPS"
             can60AtCurrentResolution && hasFixed60AeRange ->
                 if (useCameraX60Fallback) "CameraX/GL 60 FPS" else "Native 60 FPS"
             can60AtCurrentResolution && hasAdaptive60AeRange ->
                 if (useCameraX60Fallback) "CameraX/GL 60 FPS (adaptive exposure)" else "Up to 60 FPS (adaptive exposure)"
             any60Fps && hasNativeAe60Range ->
                 if (useCameraX60Fallback) "60 FPS (CameraX/GL, lower resolution)" else "60 FPS (auto lower resolution)"
-            constrainedSessionHas60 -> "60 FPS (high-speed session only; not enabled)"
+            constrainedSessionHas60 -> "60 FPS (high-speed session; resolution limited)"
             else -> "60 FPS (not exposed by Camera2)"
         }
-        // Enable only when a 60-FPS encoder-compatible stream and a Camera2 AE range
-        // are both advertised. MainActivity verifies the negotiated CameraX range
-        // again before allowing the GL fallback to record at 60 FPS.
-        rb60.isEnabled = any60Fps && hasNativeAe60Range
+        // A constrained high-speed stream is a valid native 60-FPS path even
+        // when the regular AE target ranges do not contain 60.
+        rb60.isEnabled = any60Fps && (hasNativeAe60Range || constrainedSessionHas60)
         if (current.targetFps == 60 && rb60.isEnabled) rb60.isChecked = true else rb30.isChecked = true
 
         val switchHevc = view.findViewById<SwitchMaterial>(R.id.switchHevc)
