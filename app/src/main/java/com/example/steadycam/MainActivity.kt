@@ -1611,16 +1611,19 @@ class MainActivity : AppCompatActivity() {
             val lens = cameraEngine.getActiveLens()
             val recordingSize = cameraEngine.getNative60FpsRecordingSize(s)
             val fpsRange = cameraEngine.getNative60FpsAeRange()
-            if (lens == null || fpsRange == null) {
+            if (lens == null) {
                 Toast.makeText(
                     this,
-                    "Camera2 does not expose an AE range reaching 60 FPS for this lens.",
+                    "No active camera is available for 60 FPS recording.",
                     Toast.LENGTH_LONG
                 ).show()
                 return
             }
 
-            if (recordingSize == null) {
+            // Native MediaRecorder and regular AE metadata are not exposed on
+            // every vendor camera path. Still try the verified CameraX/GL route
+            // when its bound preview session genuinely negotiates 60 FPS.
+            if (recordingSize == null || fpsRange == null) {
                 // Some devices expose 60 FPS for the PRIVATE/SurfaceTexture
                 // preview stream but not for a separate MediaRecorder output.
                 // In that case keep CameraX + GL active and encode its frames at
