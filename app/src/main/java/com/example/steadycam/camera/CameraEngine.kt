@@ -244,16 +244,22 @@ class CameraEngine(
                     ?: continue
                 val physicalRatio = runCatching { physicalInfo.intrinsicZoomRatio }.getOrNull()
                     ?: continue
-                if (!physicalRatio.isFinite() || physicalRatio !in 0.1f..0.85f) continue
+                // Keep both auxiliary ends of the optical range. Values near 1x
+                // describe the parent/main module and are not duplicated as chips.
+                val isAuxiliaryLens = physicalRatio.isFinite() &&
+                    (physicalRatio in 0.1f..0.85f || physicalRatio in 1.15f..10f)
+                if (!isAuxiliaryLens) continue
 
                 val parent = merged.firstOrNull {
                     it.cameraId == logicalId && it.physicalCameraId == null
                 } ?: continue
                 val selectionKey = logicalId + "@" + physicalId
+                val lensLabel = if (physicalRatio < 0.85f) "Ultra-Wide" else "Tele"
                 val physicalLabel = String.format(
                     java.util.Locale.US,
-                    "%.1fx Ultra-Wide (%s)",
+                    "%.1fx %s (%s)",
                     physicalRatio,
+                    lensLabel,
                     physicalId
                 )
                 val physicalLens = parent.copy(
