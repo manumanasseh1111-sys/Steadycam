@@ -109,12 +109,11 @@ object SettingsSheetHelper {
         val camera60Sizes = (recorder60Sizes + preview60Sizes).distinct()
 
         val encoderCan4k = when {
+            report?.encoder == null -> true // Capability report not ready: attempt and validate at recorder startup.
             current.targetFps >= 60 ->
-                report?.encoder?.hevcSupports4k60 == true ||
-                    report?.encoder?.avcSupports4k60 == true
+                report.encoder.hevcSupports4k60 || report.encoder.avcSupports4k60
             else ->
-                report?.encoder?.hevcSupports4k30 == true ||
-                    report?.encoder?.avcSupports4k30 == true
+                report.encoder.hevcSupports4k30 || report.encoder.avcSupports4k30
         }
         val cameraCan4kAtSelectedFps = if (current.targetFps >= 60) {
             camera60Sizes.any {
