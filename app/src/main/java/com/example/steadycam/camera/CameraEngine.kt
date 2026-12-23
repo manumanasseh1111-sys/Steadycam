@@ -1482,10 +1482,18 @@ class CameraEngine(
                 minOf(size.width, size.height).coerceAtLeast(1)
             kotlin.math.abs(ratio - (16.0 / 9.0)) < 0.08
         }
-        return sizes.firstOrNull {
+        val exactRequestedSize = sizes.firstOrNull {
             (it.width == requestedWidth && it.height == requestedHeight) ||
                 (it.width == requestedHeight && it.height == requestedWidth)
-        } ?: sizes
+        }
+        if (exactRequestedSize != null) return exactRequestedSize
+
+        // Never silently replace a requested 4K60 recording with 1080p60.
+        // If the native recorder stream is missing, let MainActivity try the
+        // CameraX path and verify its actual negotiated preview size/FPS.
+        if (requestedArea >= 3840L * 2160L) return null
+
+        return sizes
             .filter { it.width.toLong() * it.height <= requestedArea }
             .maxByOrNull { it.width.toLong() * it.height }
     }
