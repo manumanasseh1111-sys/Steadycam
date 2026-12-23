@@ -402,18 +402,21 @@ class CameraCapabilitiesDetector(private val context: Context) {
                         else -> Float.NaN
                     }
 
-                    // Only expose a genuinely wider physical module. Ignore the
-                    // primary and telephoto modules, which remain on the parent lens.
+                    // Expose distinct physical rear modules, not just the ultra-wide.
+                    // The main module remains represented by its logical parent; physical
+                    // modules materially wider or longer than that parent become selectable.
                     if (!relativeFocal.isFinite() || relativeFocal <= 0f ||
-                        relativeFocal >= 0.85f
+                        (relativeFocal >= 0.85f && relativeFocal <= 1.15f)
                     ) {
                         return@runCatching null
                     }
 
+                    val lensLabel = if (relativeFocal < 0.85f) "Ultra-Wide" else "Tele"
                     val label = String.format(
                         java.util.Locale.US,
-                        "%.1fx Ultra-Wide (%s)",
+                        "%.1fx %s (%s)",
                         relativeFocal,
+                        lensLabel,
                         physicalId
                     )
                     logicalLens.copy(
