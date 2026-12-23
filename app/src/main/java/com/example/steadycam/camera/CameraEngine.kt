@@ -1554,10 +1554,22 @@ class CameraEngine(
         val lens = getActiveLens() ?: return null
         if (lens.isFront || lens.physicalCameraId != null) return null
         val ranges = lens.supportedFpsRanges
-        return ranges.firstOrNull {
+        val regularRange = ranges.firstOrNull {
             it.lower == 60 && it.upper == 60
         } ?: ranges
             .filter { it.lower < 60 && it.upper >= 60 }
+            .minByOrNull { it.upper - it.lower }
+        if (regularRange != null) return regularRange
+
+        // Constrained high-speed modes have their own FPS ranges and do not
+        // necessarily appear in CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES.
+        return lens.constrainedHighSpeedVideoModes
+            .mapNotNull { mode ->
+                val rangeText = mode.substringAfter('@').substringBefore("fps")
+                val limits = rangeText.split('-').mapNotNull { it.toIntOrNull() }
+                if (limits.size == 2) Range(limits[0], limits[1]) else null
+            }
+            .filter { it.lower <= 60 && it.upper >= 60 }
             .minByOrNull { it.upper - it.lower }
     }
 
