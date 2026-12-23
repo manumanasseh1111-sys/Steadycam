@@ -106,8 +106,7 @@ object SettingsSheetHelper {
         // can encode those frames through its GL/MediaCodec path instead.
         val recorder60Sizes = activeLens?.supported60FpsRecordingSizes.orEmpty()
         val preview60Sizes = activeLens?.supported60FpsSizes.orEmpty()
-        val useCameraX60Fallback = recorder60Sizes.isEmpty() && preview60Sizes.isNotEmpty()
-        val camera60Sizes = if (recorder60Sizes.isNotEmpty()) recorder60Sizes else preview60Sizes
+        val camera60Sizes = (recorder60Sizes + preview60Sizes).distinct()
 
         val encoderCan4k = when {
             current.targetFps >= 60 ->
@@ -156,18 +155,6 @@ object SettingsSheetHelper {
                 (it.width == requestedSize.height && it.height == requestedSize.width)
         }
 
-        val hasFixed60AeRange = activeLens?.supportedFpsRanges.orEmpty().any {
-            it.lower == 60 && it.upper == 60
-        }
-        val hasAdaptive60AeRange = activeLens?.supportedFpsRanges.orEmpty().any {
-            it.lower <= 60 && it.upper >= 60 && (it.lower != 60 || it.upper != 60)
-        }
-        val constrainedSessionHas60 = activeLens?.constrainedHighSpeedVideoModes.orEmpty().any { mode ->
-            val rangeText = mode.substringAfter('@').substringBefore("fps")
-            val limits = rangeText.split('-').mapNotNull { it.toIntOrNull() }
-            limits.size == 2 && limits[0] <= 60 && limits[1] >= 60
-        }
-        val hasNativeAe60Range = hasFixed60AeRange || hasAdaptive60AeRange
         rb60.text = if (can60AtCurrentResolution) {
             "60 FPS"
         } else {
@@ -277,20 +264,28 @@ object SettingsSheetHelper {
                 val selectedArea = newRes.width.toLong() * newRes.height
                 val selectedIs4k = selectedArea >= 3840L * 2160L
                 val selectedIs1080p = selectedArea >= 1920L * 1080L
-                val hevcSupportsSelected = if (newFps >= 60) {
-                    when {
-                        selectedIs4k -> report?.encoder?.hevcSupports4k60 == true
-                        selectedIs1080p -> report?.encoder?.hevcSupports1080p60 == true
-                        else -> report?.encoder?.hevcSupports720p60 == true
-                    }
-                } else true
-                val avcSupportsSelected = if (newFps >= 60) {
-                    when {
-                        selectedIs4k -> report?.encoder?.avcSupports4k60 == true
-                        selectedIs1080p -> report?.encoder?.avcSupports1080p60 == true
-                        else -> report?.encoder?.avcSupports720p60 == true
-                    }
-                } else false
+                val hevcSupportsSelected = when {
+                    newFps >= 60 && selectedIs4k ->
+                        report?.encoder?.hevcSupports4k60 == true
+                    newFps >= 60 && selectedIs1080p ->
+                        report?.encoder?.hevcSupports1080p60 == true
+                    newFps >= 60 ->
+                        report?.encoder?.hevcSupports720p60 == true
+                    selectedIs4k ->
+                        report?.encoder?.hevcSupports4k30 == true
+                    else -> true
+                }
+                val avcSupportsSelected = when {
+                    newFps >= 60 && selectedIs4k ->
+                        report?.encoder?.avcSupports4k60 == true
+                    newFps >= 60 && selectedIs1080p ->
+                        report?.encoder?.avcSupports1080p60 == true
+                    newFps >= 60 ->
+                        report?.encoder?.avcSupports720p60 == true
+                    selectedIs4k ->
+                        report?.encoder?.avcSupports4k30 == true
+                    else -> false
+                }
                 val newUseHevc = when {
                     !switchHevc.isChecked -> false
                     hevcSupportsSelected -> true
