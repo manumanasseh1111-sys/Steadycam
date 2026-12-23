@@ -221,7 +221,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val mediaRecorderSizes = runCatching {
                     map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
-                val supported60FpsRecordingSizes = if (
+                val regular60FpsRecorderSizes = if (
                     has60FpsAeRange && map != null && mediaRecorderSizes.isNotEmpty()
                 ) {
                     mediaRecorderSizes.filter { size ->
@@ -233,6 +233,24 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 } else {
                     emptyList()
                 }
+                // Constrained high-speed sessions advertise their own valid size/FPS
+                // combinations. Their frame-duration metadata is not always reflected
+                // in the regular AE ranges, so include these exact MediaRecorder sizes
+                // and let Camera2 createConstrainedHighSpeedCaptureSession validate them.
+                val constrained60FpsRecorderSizes = if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && map != null
+                ) {
+                    map.highSpeedVideoSizes.filter { size ->
+                        mediaRecorderSizes.any { it.width == size.width && it.height == size.height } &&
+                            map.getHighSpeedVideoFpsRangesFor(size).any { range ->
+                                range.lower <= 60 && range.upper >= 60
+                            }
+                    }
+                } else {
+                    emptyList()
+                }
+                val supported60FpsRecordingSizes =
+                    (regular60FpsRecorderSizes + constrained60FpsRecorderSizes).distinct()
                 val has30FpsAeRange = fpsRanges.any {
                     it.lower <= 30 && it.upper >= 30
                 }
