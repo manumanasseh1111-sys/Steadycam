@@ -1841,10 +1841,9 @@ class MainActivity : AppCompatActivity() {
         ) {
             Toast.makeText(
                 this,
-                "Native 4K bypasses GL Horizon/Gyro stabilization. Recording with the active preview resolution so your selected stabilization remains enabled.",
+                "Native 4K30 is required to preserve full UHD resolution. GL gyro/horizon effects and LUT are bypassed for this clip; camera OIS/EIS is used when supported.",
                 Toast.LENGTH_LONG
             ).show()
-            return false
         }
 
         val recordingSize = cameraEngine.getNative30FpsRecordingSize(settings)
