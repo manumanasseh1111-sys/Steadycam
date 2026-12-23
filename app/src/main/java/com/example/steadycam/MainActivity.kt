@@ -1630,15 +1630,13 @@ class MainActivity : AppCompatActivity() {
                 // 60 only after the actual bound preview and session are verified.
                 val previewSize = cameraEngine.getBoundPreviewResolution()
                 val negotiatedRange = cameraEngine.getNegotiatedFrameRateRange()
-                val previewStreamSupports60 = previewSize != null &&
-                    lens.supported60FpsSizes.any {
-                        (it.width == previewSize.width && it.height == previewSize.height) ||
-                            (it.width == previewSize.height && it.height == previewSize.width)
-                    }
+                // CameraX's negotiated session range is the authoritative check.
+                // Some vendor HALs omit a stream from the static Camera2 size list
+                // even though CameraX can bind it at 60 FPS.
                 val cameraXSessionSupports60 = negotiatedRange != null &&
                     negotiatedRange.lower <= 60 && negotiatedRange.upper >= 60
 
-                if (!previewStreamSupports60 || !cameraXSessionSupports60) {
+                if (previewSize == null || !cameraXSessionSupports60) {
                     Toast.makeText(
                         this,
                         "No verified 60 FPS camera preview session is currently bound. Choose 30 FPS or inspect the hardware report.",
