@@ -416,12 +416,6 @@ class Camera2ProCaptureEngine(
                 val advertisedRanges = characteristics.get(
                     CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
                 )?.toList().orEmpty()
-                val regularRangeValid = fpsRange in advertisedRanges &&
-                    fpsRange.lower <= targetFps && fpsRange.upper >= targetFps
-                if (!regularRangeValid && constrainedHighSpeedRange == null) {
-                    error("The selected camera does not advertise a regular or constrained high-speed range that includes $targetFps FPS.")
-                }
-
                 val streamMap = characteristics.get(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
                 ) ?: error("Camera2 did not expose a stream configuration map.")
@@ -437,6 +431,11 @@ class Camera2ProCaptureEngine(
                         it.lower <= targetFps && it.upper >= targetFps
                     }
                 } else null
+                val regularRangeValid = fpsRange in advertisedRanges &&
+                    fpsRange.lower <= targetFps && fpsRange.upper >= targetFps
+                if (!regularRangeValid && constrainedHighSpeedRange == null) {
+                    error("The selected camera does not advertise a regular or constrained high-speed range that includes $targetFps FPS.")
+                }
                 val sessionFpsRange = constrainedHighSpeedRange ?: fpsRange
                 val usesConstrainedHighSpeedSession = constrainedHighSpeedRange != null
                 val recorderSizes =
@@ -450,7 +449,8 @@ class Camera2ProCaptureEngine(
                 val minFrameDurationNs = runCatching {
                     streamMap.getOutputMinFrameDuration(MediaRecorder::class.java, videoSize)
                 }.getOrDefault(Long.MAX_VALUE)
-                if (minFrameDurationNs > 0L &&
+                if (!usesConstrainedHighSpeedSession &&
+                    minFrameDurationNs > 0L &&
                     minFrameDurationNs > (1_000_000_000L / targetFps)
                 ) {
                     error(
@@ -606,74 +606,75 @@ class Camera2ProCaptureEngine(
                                 )
                                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
 
-                                val afModes = characteristics.get(
-                                    CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES
-                                ) ?: intArrayOf()
-                                if (afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
-                                    set(
-                                        CaptureRequest.CONTROL_AF_MODE,
-                                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                                    )
-                                }
-
-                                val antibanding = characteristics.get(
-                                    CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES
-                                ) ?: intArrayOf()
-                                if (antibanding.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)) {
-                                    set(
-                                        CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                                        CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ
-                                    )
-                                }
-
-                                // Avoid requesting OIS and EIS simultaneously. Android documents
-                                // that the two stabilizers may interact badly when both are forced on.
-                                // Prefer optical stabilization (usually the safer 4K60 path); use EIS
-                                // only when OIS is unavailable on the active lens.
-                                val oisModes = characteristics.get(
-                                    CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
-                                ) ?: intArrayOf()
-                                val oisEnabled = oisModes.contains(
-                                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-                                )
-                                if (oisEnabled) {
-                                    set(
-                                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-                                    )
-                                    set(
-                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-                                    )
-                                } else {
-                                    val eisModes = characteristics.get(
-                                        CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
+                                // Constrained high-speed sessions accept a narrower set of
+                                // request keys. Keep their request minimal; normal sessions get
+                                // the additional AF, anti-banding, stabilization and ISP hints.
+                                if (!constrainedHighSpeed) {
+                                    val afModes = characteristics.get(
+                                        CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES
                                     ) ?: intArrayOf()
-                                    if (eisModes.contains(
-                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                                        )
-                                    ) {
+                                    if (afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
                                         set(
-                                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                            CaptureRequest.CONTROL_AF_MODE,
+                                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                                         )
                                     }
-                                }
 
-                                val edgeModes = characteristics.get(
-                                    CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES
-                                ) ?: intArrayOf()
-                                if (edgeModes.contains(CameraMetadata.EDGE_MODE_FAST)) {
-                                    set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
-                                }
-                                val noiseModes = characteristics.get(
-                                    CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
-                                ) ?: intArrayOf()
-                                if (noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST)) {
-                                    set(
-                                        CaptureRequest.NOISE_REDUCTION_MODE,
-                                        CameraMetadata.NOISE_REDUCTION_MODE_FAST
+                                    val antibanding = characteristics.get(
+                                        CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES
+                                    ) ?: intArrayOf()
+                                    if (antibanding.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)) {
+                                        set(
+                                            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                                            CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                                        )
+                                    }
+
+                                    val oisModes = characteristics.get(
+                                        CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
+                                    ) ?: intArrayOf()
+                                    val oisEnabled = oisModes.contains(
+                                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                                     )
+                                    if (oisEnabled) {
+                                        set(
+                                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                            CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                                        )
+                                        set(
+                                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                                        )
+                                    } else {
+                                        val eisModes = characteristics.get(
+                                            CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
+                                        ) ?: intArrayOf()
+                                        if (eisModes.contains(
+                                                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                            )
+                                        ) {
+                                            set(
+                                                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                            )
+                                        }
+                                    }
+
+                                    val edgeModes = characteristics.get(
+                                        CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES
+                                    ) ?: intArrayOf()
+                                    if (edgeModes.contains(CameraMetadata.EDGE_MODE_FAST)) {
+                                        set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
+                                    }
+                                    val noiseModes = characteristics.get(
+                                        CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
+                                    ) ?: intArrayOf()
+                                    if (noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST)) {
+                                        set(
+                                            CaptureRequest.NOISE_REDUCTION_MODE,
+                                            CameraMetadata.NOISE_REDUCTION_MODE_FAST
+                                        )
+                                    }
                                 }
                             }
 
