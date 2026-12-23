@@ -283,26 +283,14 @@ object SettingsSheetHelper {
                         selectedIs1080p -> report?.encoder?.hevcSupports1080p60 == true
                         else -> report?.encoder?.hevcSupports720p60 == true
                     }
-                } else {
-                    when {
-                        selectedIs4k -> report?.encoder?.hevcSupports4k30 == true
-                        selectedIs1080p -> report?.encoder?.hevcSupports1080p30 == true
-                        else -> report?.encoder?.hevcSupports720p30 == true
-                    }
-                }
+                } else true
                 val avcSupportsSelected = if (newFps >= 60) {
                     when {
                         selectedIs4k -> report?.encoder?.avcSupports4k60 == true
                         selectedIs1080p -> report?.encoder?.avcSupports1080p60 == true
                         else -> report?.encoder?.avcSupports720p60 == true
                     }
-                } else {
-                    when {
-                        selectedIs4k -> report?.encoder?.avcSupports4k30 == true
-                        selectedIs1080p -> report?.encoder?.avcSupports1080p30 == true
-                        else -> report?.encoder?.avcSupports720p30 == true
-                    }
-                }
+                } else false
                 val newUseHevc = when {
                     !switchHevc.isChecked -> false
                     hevcSupportsSelected -> true
