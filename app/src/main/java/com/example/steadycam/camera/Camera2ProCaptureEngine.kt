@@ -416,16 +416,29 @@ class Camera2ProCaptureEngine(
                 val advertisedRanges = characteristics.get(
                     CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
                 )?.toList().orEmpty()
-                if (fpsRange !in advertisedRanges ||
-                    fpsRange.lower > targetFps ||
-                    fpsRange.upper < targetFps
-                ) {
-                    error("The selected camera does not advertise an AE range that includes $targetFps FPS.")
+                val regularRangeValid = fpsRange in advertisedRanges &&
+                    fpsRange.lower <= targetFps && fpsRange.upper >= targetFps
+                if (!regularRangeValid && constrainedHighSpeedRange == null) {
+                    error("The selected camera does not advertise a regular or constrained high-speed range that includes $targetFps FPS.")
                 }
 
                 val streamMap = characteristics.get(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
                 ) ?: error("Camera2 did not expose a stream configuration map.")
+                val highSpeedRanges = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    runCatching {
+                        streamMap.getHighSpeedVideoFpsRangesFor(videoSize).toList()
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val constrainedHighSpeedRange = if (targetFps >= 60) {
+                    highSpeedRanges.firstOrNull {
+                        it.lower <= targetFps && it.upper >= targetFps
+                    }
+                } else null
+                val sessionFpsRange = constrainedHighSpeedRange ?: fpsRange
+                val usesConstrainedHighSpeedSession = constrainedHighSpeedRange != null
                 val recorderSizes =
                     streamMap.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
                 if (recorderSizes.none {
@@ -505,7 +518,8 @@ class Camera2ProCaptureEngine(
                             device = device,
                             recorderSurface = recorder.surface,
                             previewSurface = previewSurface?.takeIf { it.isValid },
-                            fpsRange = fpsRange,
+                            fpsRange = sessionFpsRange,
+                            constrainedHighSpeed = usesConstrainedHighSpeedSession,
                             characteristics = characteristics,
                             recorder = recorder,
                             audioEnabled = audioEnabled,
@@ -556,6 +570,7 @@ class Camera2ProCaptureEngine(
         recorderSurface: Surface,
         previewSurface: Surface?,
         fpsRange: Range<Int>,
+        constrainedHighSpeed: Boolean,
         characteristics: CameraCharacteristics,
         recorder: MediaRecorder,
         audioEnabled: Boolean,
@@ -576,6 +591,7 @@ class Camera2ProCaptureEngine(
                 device,
                 outputs,
                 fpsRange,
+                constrainedHighSpeed,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         captureSession = session
@@ -661,7 +677,14 @@ class Camera2ProCaptureEngine(
                                 }
                             }
 
-                            session.setRepeatingRequest(request.build(), null, handler)
+                            if (constrainedHighSpeed) {
+                                val highSpeedSession = session as? android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
+                                    ?: error("Camera2 did not return a constrained high-speed session.")
+                                val burst = highSpeedSession.createHighSpeedRequestList(request.build())
+                                highSpeedSession.setRepeatingBurst(burst, null, handler)
+                            } else {
+                                session.setRepeatingRequest(request.build(), null, handler)
+                            }
                             recorder.start()
                             videoRecording = true
                             videoPaused = false
@@ -674,7 +697,7 @@ class Camera2ProCaptureEngine(
                                 runCatching { session.close() }
                                 captureSession = null
                                 configureVideoSession(
-                                    device, recorderSurface, null, fpsRange,
+                                    device, recorderSurface, null, fpsRange, constrainedHighSpeed,
                                     characteristics, recorder, audioEnabled, encoderName,
                                     onStarted, onError
                                 )
@@ -690,7 +713,7 @@ class Camera2ProCaptureEngine(
                             Log.w(TAG, "Camera2 rejected preview + recorder outputs; retrying recorder-only.")
                             captureSession = null
                             configureVideoSession(
-                                device, recorderSurface, null, fpsRange,
+                                device, recorderSurface, null, fpsRange, constrainedHighSpeed,
                                 characteristics, recorder, audioEnabled, encoderName,
                                 onStarted, onError
                             )
@@ -708,7 +731,7 @@ class Camera2ProCaptureEngine(
             if (includePreview) {
                 Log.w(TAG, "Unable to configure preview with 60fps recorder; retrying recorder-only.", t)
                 configureVideoSession(
-                    device, recorderSurface, null, fpsRange,
+                    device, recorderSurface, null, fpsRange, constrainedHighSpeed,
                     characteristics, recorder, audioEnabled, encoderName,
                     onStarted, onError
                 )
@@ -728,10 +751,13 @@ class Camera2ProCaptureEngine(
         device: CameraDevice,
         surfaces: List<Surface>,
         fpsRange: Range<Int>,
+        constrainedHighSpeed: Boolean,
         callback: CameraCaptureSession.StateCallback,
         handler: Handler
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (constrainedHighSpeed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            device.createConstrainedHighSpeedCaptureSession(surfaces, callback, handler)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val sessionParameters = device.createCaptureRequest(
                 CameraDevice.TEMPLATE_RECORD
             ).apply {
