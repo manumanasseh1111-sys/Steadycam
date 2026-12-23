@@ -108,12 +108,13 @@ object SettingsSheetHelper {
         val preview60Sizes = activeLens?.supported60FpsSizes.orEmpty()
         val camera60Sizes = (recorder60Sizes + preview60Sizes).distinct()
 
+        val encoderCaps = report?.encoder
         val encoderCan4k = when {
-            report?.encoder == null -> true // Capability report not ready: attempt and validate at recorder startup.
+            encoderCaps == null -> true // Capability report not ready: attempt and validate at recorder startup.
             current.targetFps >= 60 ->
-                report.encoder.hevcSupports4k60 || report.encoder.avcSupports4k60
+                encoderCaps.hevcSupports4k60 || encoderCaps.avcSupports4k60
             else ->
-                report.encoder.hevcSupports4k30 || report.encoder.avcSupports4k30
+                encoderCaps.hevcSupports4k30 || encoderCaps.avcSupports4k30
         }
         // OnePlus 9R officially supports 4K60, but some firmware builds do
         // not publish the UHD60 combination in the static Camera2 size list.
@@ -143,7 +144,6 @@ object SettingsSheetHelper {
         // selected codec's capability report is incomplete. At Apply time we
         // prefer a codec that explicitly supports the chosen stream.
         val sixtyFpsSizes = camera60Sizes
-        val any60Fps = sixtyFpsSizes.isNotEmpty()
         val selectedResolution = current.resolution
         val requestedSize = Size(selectedResolution.width, selectedResolution.height)
         val can60AtCurrentResolution = sixtyFpsSizes.any {
