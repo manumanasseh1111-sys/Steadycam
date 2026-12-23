@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Base.Theme.Steadycam" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/sc_emerald</item>
         <item name="colorOnPrimary">@color/black</item>
@@ -10,7 +10,7 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
         <item name="android:textColorPrimary">@color/sc_text_primary</item>
         <item name="android:textColorSecondary">@color/sc_text_secondary</item>
     </style>

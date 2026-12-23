@@ -153,21 +153,48 @@ class VideoRecordingEngine(
             val outFile = File(context.cacheDir, "steadycam_rec_${System.currentTimeMillis()}.mp4")
             tempOutputFile = outFile
 
-            val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-            val configuredEncoder = createHardwareVideoEncoder(
-                mime = mime,
-                width = safeW,
-                height = safeH,
-                fps = fps,
-                requestedBitrateBps = bitrateBps
-            )
+            val requestedMime = if (useHevc) {
+                MediaFormat.MIMETYPE_VIDEO_HEVC
+            } else {
+                MediaFormat.MIMETYPE_VIDEO_AVC
+            }
+            val configuredEncoder = try {
+                createHardwareVideoEncoder(
+                    mime = requestedMime,
+                    width = safeW,
+                    height = safeH,
+                    fps = fps,
+                    requestedBitrateBps = bitrateBps
+                )
+            } catch (primaryError: Throwable) {
+                if (requestedMime != MediaFormat.MIMETYPE_VIDEO_HEVC) throw primaryError
+
+                // Some vendor HEVC encoders advertise a mode but reject the
+                // actual surface configuration. Fall back to hardware AVC
+                // rather than making the camera unable to record at all.
+                Log.w(TAG, "HEVC encoder configuration failed; retrying hardware AVC", primaryError)
+                try {
+                    createHardwareVideoEncoder(
+                        mime = MediaFormat.MIMETYPE_VIDEO_AVC,
+                        width = safeW,
+                        height = safeH,
+                        fps = fps,
+                        requestedBitrateBps = bitrateBps
+                    )
+                } catch (avcError: Throwable) {
+                    avcError.addSuppressed(primaryError)
+                    throw avcError
+                }
+            }
             val vEncoder = configuredEncoder.codec
             val effectiveBitrateBps = configuredEncoder.bitrateBps
-            val surface = vEncoder.createInputSurface()
-            vEncoder.start()
 
+            // Register ownership before creating/starting the input surface so
+            // cleanup can release the codec if either operation fails.
             videoEncoder = vEncoder
+            val surface = vEncoder.createInputSurface()
             inputSurface = surface
+            vEncoder.start()
 
             val m = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             m.setOrientationHint(orientationHintDeg)
@@ -184,12 +211,20 @@ class VideoRecordingEngine(
             accumulatedDurationMs = 0L
             activeSegmentStartWallMs = SystemClock.elapsedRealtime()
 
-            if (hasAudioTrack) {
-                setupAndStartAudio()
-            }
-
+            // Mark the video pipeline active before starting the audio worker.
+            // Otherwise the worker can run immediately, see isRecordingFlag=false,
+            // exit, and leave the muxer waiting for an audio format forever.
             isPausedFlag.set(false)
             isRecordingFlag.set(true)
+            if (hasAudioTrack) {
+                runCatching { setupAndStartAudio() }
+                    .onFailure { audioError ->
+                        Log.w(TAG, "Audio setup failed; continuing with video-only recording.", audioError)
+                        releaseAudioResources()
+                        hasAudioTrack = false
+                    }
+            }
+
             performanceManager.resetRecordingCounters()
             performanceManager.setVideoStreamInfo(
                 "${safeW}x${safeH}@${fps} (${configuredEncoder.codecName})",
@@ -209,6 +244,8 @@ class VideoRecordingEngine(
             onSurfaceReady(surface)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to start recording", t)
+            isRecordingFlag.set(false)
+            isPausedFlag.set(false)
             cleanupResources()
             _state.value = RecordingUiState(status = RecordingStatus.IDLE)
             onError(t)
@@ -646,6 +683,67 @@ class VideoRecordingEngine(
             }
         }
 
+        // Retry with a minimal surface-input format. A number of OEM codec
+        // implementations report support but reject optional profile, BT.709,
+        // bitrate-mode or real-time priority keys during configure(). Those
+        // optional keys are quality hints, not requirements for a valid MP4.
+        for (candidate: HardwareVideoEncoderCandidate in candidates) {
+            val info = candidate.info
+            val bitrateRange = candidate.videoCapabilities.bitrateRange
+            val recommendedBps = recommendedBitrateMbps * 1_000_000
+            val fallbackBitrates = listOf(
+                desiredBitrateBps,
+                recommendedBps,
+                (recommendedBps * 3L / 4L).toInt(),
+                (recommendedBps / 2)
+            ).map { it.coerceIn(bitrateRange.lower, bitrateRange.upper) }
+                .distinct()
+
+            for (fallbackBitrate in fallbackBitrates) {
+                val codec = try {
+                    MediaCodec.createByCodecName(info.name)
+                } catch (t: Throwable) {
+                    failures.add("${info.name} basic create: ${t.message}")
+                    break
+                }
+
+                val basicFormat = MediaFormat.createVideoFormat(mime, width, height).apply {
+                    setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                    )
+                    setInteger(MediaFormat.KEY_BIT_RATE, fallbackBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+
+                try {
+                    codec.configure(
+                        basicFormat,
+                        null,
+                        null,
+                        MediaCodec.CONFIGURE_FLAG_ENCODE
+                    )
+                    Log.w(
+                        TAG,
+                        "Using compatibility encoder format: codec=${info.name}, " +
+                            "mime=$mime, size=${width}x${height}, fps=$fps, " +
+                            "bitrate=${fallbackBitrate / 1_000_000f}Mbps"
+                    )
+                    return ConfiguredVideoEncoder(
+                        codec = codec,
+                        codecName = info.name,
+                        bitrateBps = fallbackBitrate
+                    )
+                } catch (t: Throwable) {
+                    failures.add(
+                        "${info.name} basic @${fallbackBitrate / 1_000_000}Mbps: ${t.message}"
+                    )
+                    runCatching { codec.release() }
+                }
+            }
+        }
+
         throw IllegalStateException(
             "Hardware encoder candidates were found, but none could configure " +
                 "${width}x${height} at $fps FPS. " +
@@ -654,6 +752,18 @@ class VideoRecordingEngine(
     }
 
     private fun setupAndStartAudio() {
+        // Audio permission can be revoked after startRecording() checked it.
+        // Recheck here, immediately before constructing AudioRecord.
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            hasAudioTrack = false
+            Log.i(TAG, "Microphone permission is unavailable; recording video without audio.")
+            return
+        }
+
         val sampleRate = 48000
         val channelCount = 1
         val minBuf = AudioRecord.getMinBufferSize(
@@ -662,18 +772,28 @@ class VideoRecordingEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.CAMCORDER,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.CAMCORDER,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (securityException: SecurityException) {
+            hasAudioTrack = false
+            Log.w(TAG, "Microphone permission changed before audio capture could start.", securityException)
+            return
+        }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
             hasAudioTrack = false
             return
         }
+
+        // Keep ownership as soon as each resource is created so a later
+        // codec/configuration failure can still release the partial setup.
+        audioRecord = record
 
         val audioFormat = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC,
@@ -686,11 +806,10 @@ class VideoRecordingEngine(
         }
 
         val aEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        audioEncoder = aEncoder
         aEncoder.configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         aEncoder.start()
 
-        audioRecord = record
-        audioEncoder = aEncoder
         record.startRecording()
 
         audioThread = Thread({
@@ -832,28 +951,30 @@ class VideoRecordingEngine(
                     drainVideoEncoder(ve, endOfStream = true)
                 }
                 synchronized(muxerLock) {
-                    if (muxerStarted) {
-                        runCatching { muxer?.stop() }
+                    check(muxerStarted && videoTrackIndex >= 0) {
+                        "No video frames reached the MP4 muxer. Check the camera preview and encoder surface."
                     }
-                    runCatching { muxer?.release() }
+                    muxer?.stop()
+                    muxer?.release()
                     muxer = null
+                    muxerStarted = false
                 }
 
                 val temp = tempOutputFile
-                if (temp != null && temp.exists() && temp.length() > 1024L) {
-                    lastOutputVerification = inspectVideoOutput(temp, activeRequestedFps)
-                    lastOutputVerification?.let { report ->
-                        Log.i(
-                            TAG,
-                            "Saved video verified: ${report.width}x${report.height}, " +
-                                "frames=${report.frameCount}, averageFps=${report.averageFrameRate}"
-                        )
-                    } ?: Log.w(TAG, "Saved video metadata could not be verified")
-                    savedUri = galleryManager.saveVideoFile(
-                        sourceFile = temp,
-                        displayName = "SC_VID_${System.currentTimeMillis()}.mp4"
+                    ?.takeIf { it.exists() && it.length() > 1024L }
+                    ?: error("The recorder produced an empty MP4. No video frames were encoded.")
+                lastOutputVerification = inspectVideoOutput(temp, activeRequestedFps)
+                lastOutputVerification?.let { report ->
+                    Log.i(
+                        TAG,
+                        "Saved video verified: ${report.width}x${report.height}, " +
+                            "frames=${report.frameCount}, averageFps=${report.averageFrameRate}"
                     )
-                }
+                } ?: Log.w(TAG, "Saved video metadata could not be verified")
+                savedUri = galleryManager.saveVideoFile(
+                    sourceFile = temp,
+                    displayName = "SC_VID_${System.currentTimeMillis()}.mp4"
+                ) ?: error("The MP4 was encoded but could not be copied into the gallery.")
             } catch (t: Throwable) {
                 Log.e(TAG, "Error stopping recording", t)
                 failure = t
@@ -1022,7 +1143,7 @@ class VideoRecordingEngine(
         }
     }
 
-    private fun cleanupResources() {
+    private fun releaseAudioResources() {
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
@@ -1030,6 +1151,14 @@ class VideoRecordingEngine(
         runCatching { audioEncoder?.stop() }
         runCatching { audioEncoder?.release() }
         audioEncoder = null
+
+        audioThread = null
+    }
+
+    private fun cleanupResources() {
+        isRecordingFlag.set(false)
+        isPausedFlag.set(false)
+        releaseAudioResources()
 
         runCatching { videoEncoder?.stop() }
         runCatching { videoEncoder?.release() }

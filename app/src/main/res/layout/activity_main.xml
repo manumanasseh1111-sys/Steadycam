@@ -242,6 +242,7 @@
     <!-- Compact one-tap controls on the left side of the viewfinder. -->
     <LinearLayout
         android:id="@+id/quickSideControls"
+        android:visibility="gone"
         android:layout_width="54dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="13dp"
@@ -323,6 +324,7 @@
     <!-- Vertical zoom presets available in the current camera engine. -->
     <LinearLayout
         android:id="@+id/zoomRail"
+        android:visibility="gone"
         android:layout_width="64dp"
         android:layout_height="wrap_content"
         android:layout_marginEnd="13dp"
@@ -409,6 +411,33 @@
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+    <!-- Gesture-first edge controls: one tool selector and one curved zoom scrubber. -->
+    <com.example.steadycam.ui.SideControlWheelView
+        android:id="@+id/sideControlWheel"
+        android:layout_width="70dp"
+        android:layout_height="70dp"
+        android:layout_marginStart="5dp"
+        android:elevation="8dp"
+        android:clickable="true"
+        android:focusable="true"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.45" />
+
+    <com.example.steadycam.ui.ZoomArcControlView
+        android:id="@+id/zoomArcControl"
+        android:layout_width="104dp"
+        android:layout_height="252dp"
+        android:layout_marginEnd="-2dp"
+        android:elevation="8dp"
+        android:clickable="true"
+        android:focusable="true"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.45" />
 
     <!-- Translucent radial quick-action cluster inspired by the supplied reference. -->
     <FrameLayout

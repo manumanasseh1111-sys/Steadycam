@@ -1,5 +1,6 @@
 package com.example.steadycam.camera
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
@@ -25,6 +26,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.example.steadycam.gallery.MediaGalleryManager
 import java.io.File
@@ -71,6 +73,7 @@ class Camera2ProCaptureEngine(
     val isRecording: Boolean get() = videoRecording
     val isPaused: Boolean get() = videoPaused
 
+    @SuppressLint("MissingPermission")
     fun capture48Mp(
         cameraId: String,
         outputSize: Size,
@@ -304,6 +307,7 @@ class Camera2ProCaptureEngine(
      * with SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION in OutputConfiguration.
      * Setting the pixel mode only on CaptureRequest is not sufficient.
      */
+    @SuppressLint("MissingPermission")
     private fun createStillCaptureSession(
         device: CameraDevice,
         surface: Surface,
@@ -312,21 +316,12 @@ class Camera2ProCaptureEngine(
         callback: CameraCaptureSession.StateCallback
     ) {
         if (maximumResolutionPixelMode) {
-            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                "Maximum-resolution JPEG requires Android 12 or newer."
-            }
-            val output = OutputConfiguration(surface).apply {
-                addSensorPixelModeUsed(
-                    CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                throw UnsupportedOperationException(
+                    "Maximum-resolution JPEG requires Android 12 or newer."
                 )
             }
-            val configuration = SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR,
-                listOf(output),
-                Executor { command -> handler.post(command) },
-                callback
-            )
-            device.createCaptureSession(configuration)
+            createMaximumResolutionCaptureSession(device, surface, handler, callback)
         } else {
             device.createCaptureSession(
                 listOf(surface),
@@ -334,6 +329,27 @@ class Camera2ProCaptureEngine(
                 handler
             )
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun createMaximumResolutionCaptureSession(
+        device: CameraDevice,
+        surface: Surface,
+        handler: Handler,
+        callback: CameraCaptureSession.StateCallback
+    ) {
+        val output = OutputConfiguration(surface).apply {
+            addSensorPixelModeUsed(
+                CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+            )
+        }
+        val configuration = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            listOf(output),
+            Executor { command -> handler.post(command) },
+            callback
+        )
+        device.createCaptureSession(configuration)
     }
 
     fun start60FpsRecording(
@@ -347,7 +363,35 @@ class Camera2ProCaptureEngine(
         wantAudio: Boolean,
         onStarted: (audioEnabled: Boolean, encoderName: String, previewAttached: Boolean) -> Unit,
         onError: (Throwable) -> Unit
+    ) = startNativeVideoRecording(
+        cameraId = cameraId,
+        videoSize = videoSize,
+        targetFps = 60,
+        previewSurface = previewSurface,
+        fpsRange = fpsRange,
+        orientationHintDegrees = orientationHintDegrees,
+        bitrateMbps = bitrateMbps,
+        useHevc = useHevc,
+        wantAudio = wantAudio,
+        onStarted = onStarted,
+        onError = onError
+    )
+
+    @SuppressLint("MissingPermission")
+    fun startNativeVideoRecording(
+        cameraId: String,
+        videoSize: Size,
+        targetFps: Int,
+        previewSurface: Surface?,
+        fpsRange: Range<Int>,
+        orientationHintDegrees: Int,
+        bitrateMbps: Int,
+        useHevc: Boolean,
+        wantAudio: Boolean,
+        onStarted: (audioEnabled: Boolean, encoderName: String, previewAttached: Boolean) -> Unit,
+        onError: (Throwable) -> Unit
     ) {
+        require(targetFps in 1..60) { "Native recorder supports target FPS values from 1 to 60." }
         if (!busy.compareAndSet(false, true)) {
             onError(IllegalStateException("Camera is busy with another native capture."))
             return
@@ -372,16 +416,28 @@ class Camera2ProCaptureEngine(
                 val advertisedRanges = characteristics.get(
                     CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
                 )?.toList().orEmpty()
-                if (fpsRange !in advertisedRanges ||
-                    fpsRange.lower > 60 ||
-                    fpsRange.upper < 60
-                ) {
-                    error("The selected camera does not advertise the requested 60 FPS AE range.")
-                }
-
                 val streamMap = characteristics.get(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
                 ) ?: error("Camera2 did not expose a stream configuration map.")
+                val highSpeedRanges = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    runCatching {
+                        streamMap.getHighSpeedVideoFpsRangesFor(videoSize).toList()
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val constrainedHighSpeedRange = if (targetFps >= 60) {
+                    highSpeedRanges.firstOrNull {
+                        it.lower <= targetFps && it.upper >= targetFps
+                    }
+                } else null
+                val regularRangeValid = fpsRange in advertisedRanges &&
+                    fpsRange.lower <= targetFps && fpsRange.upper >= targetFps
+                if (!regularRangeValid && constrainedHighSpeedRange == null) {
+                    error("The selected camera does not advertise a regular or constrained high-speed range that includes $targetFps FPS.")
+                }
+                val sessionFpsRange = constrainedHighSpeedRange ?: fpsRange
+                val usesConstrainedHighSpeedSession = constrainedHighSpeedRange != null
                 val recorderSizes =
                     streamMap.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
                 if (recorderSizes.none {
@@ -393,12 +449,13 @@ class Camera2ProCaptureEngine(
                 val minFrameDurationNs = runCatching {
                     streamMap.getOutputMinFrameDuration(MediaRecorder::class.java, videoSize)
                 }.getOrDefault(Long.MAX_VALUE)
-                if (minFrameDurationNs > 0L &&
-                    minFrameDurationNs > MAX_60FPS_FRAME_DURATION_NS
+                if (!usesConstrainedHighSpeedSession &&
+                    minFrameDurationNs > 0L &&
+                    minFrameDurationNs > (1_000_000_000L / targetFps)
                 ) {
                     error(
                         "Camera2 reports a ${minFrameDurationNs / 1_000_000.0} ms frame duration " +
-                            "for this output, which cannot sustain 60 FPS."
+                            "for this output, which cannot sustain $targetFps FPS."
                     )
                 }
 
@@ -429,7 +486,7 @@ class Camera2ProCaptureEngine(
                 }
 
                 recorder.setVideoSize(videoSize.width, videoSize.height)
-                recorder.setVideoFrameRate(60)
+                recorder.setVideoFrameRate(targetFps)
 
                 val isUhd = maxOf(videoSize.width, videoSize.height) >= 3840 &&
                     minOf(videoSize.width, videoSize.height) >= 2160
@@ -461,7 +518,8 @@ class Camera2ProCaptureEngine(
                             device = device,
                             recorderSurface = recorder.surface,
                             previewSurface = previewSurface?.takeIf { it.isValid },
-                            fpsRange = fpsRange,
+                            fpsRange = sessionFpsRange,
+                            constrainedHighSpeed = usesConstrainedHighSpeedSession,
                             characteristics = characteristics,
                             recorder = recorder,
                             audioEnabled = audioEnabled,
@@ -478,7 +536,7 @@ class Camera2ProCaptureEngine(
                     override fun onDisconnected(device: CameraDevice) {
                         device.close()
                         failVideoStart(
-                            IllegalStateException("Camera disconnected before 60 FPS recording started."),
+                            IllegalStateException("Camera disconnected before $targetFps FPS recording started."),
                             onError
                         )
                     }
@@ -492,25 +550,27 @@ class Camera2ProCaptureEngine(
                     }
                 }, handler)
             } catch (t: Throwable) {
-                Log.e(TAG, "Native 60fps recording setup failed", t)
+                Log.e(TAG, "Native $targetFps fps recording setup failed", t)
                 failVideoStart(t, onError)
             }
         }
         handler.postDelayed({
             if (!videoRecording && !videoStartFailureSent.get()) {
                 failVideoStart(
-                    TimeoutException("Camera2 could not start the 60 FPS recording session within 15 seconds."),
+                    TimeoutException("Camera2 could not start the $targetFps FPS recording session within 15 seconds."),
                     onError
                 )
             }
         }, CAPTURE_START_TIMEOUT_MS)
     }
 
+    @SuppressLint("MissingPermission")
     private fun configureVideoSession(
         device: CameraDevice,
         recorderSurface: Surface,
         previewSurface: Surface?,
         fpsRange: Range<Int>,
+        constrainedHighSpeed: Boolean,
         characteristics: CameraCharacteristics,
         recorder: MediaRecorder,
         audioEnabled: Boolean,
@@ -531,6 +591,7 @@ class Camera2ProCaptureEngine(
                 device,
                 outputs,
                 fpsRange,
+                constrainedHighSpeed,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         captureSession = session
@@ -545,78 +606,86 @@ class Camera2ProCaptureEngine(
                                 )
                                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
 
-                                val afModes = characteristics.get(
-                                    CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES
-                                ) ?: intArrayOf()
-                                if (afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
-                                    set(
-                                        CaptureRequest.CONTROL_AF_MODE,
-                                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                                    )
-                                }
+                                // Constrained high-speed sessions accept a narrower set of
+                                // request keys. Keep their request minimal; normal sessions get
+                                // the additional AF, anti-banding, stabilization and ISP hints.
+                                if (!constrainedHighSpeed) {
+                                    val afModes = characteristics.get(
+                                        CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES
+                                    ) ?: intArrayOf()
+                                    if (afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
+                                        set(
+                                            CaptureRequest.CONTROL_AF_MODE,
+                                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                                        )
+                                    }
 
-                                val antibanding = characteristics.get(
-                                    CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES
-                                ) ?: intArrayOf()
-                                if (antibanding.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)) {
-                                    set(
-                                        CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                                        CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ
-                                    )
-                                }
+                                    val antibanding = characteristics.get(
+                                        CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES
+                                    ) ?: intArrayOf()
+                                    if (antibanding.contains(CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)) {
+                                        set(
+                                            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                                            CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                                        )
+                                    }
 
-                                // Avoid requesting OIS and EIS simultaneously. Android documents
-                                // that the two stabilizers may interact badly when both are forced on.
-                                // Prefer optical stabilization (usually the safer 4K60 path); use EIS
-                                // only when OIS is unavailable on the active lens.
-                                val oisModes = characteristics.get(
-                                    CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
-                                ) ?: intArrayOf()
-                                val oisEnabled = oisModes.contains(
-                                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-                                )
-                                if (oisEnabled) {
-                                    set(
-                                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                    val oisModes = characteristics.get(
+                                        CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
+                                    ) ?: intArrayOf()
+                                    val oisEnabled = oisModes.contains(
                                         CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                                     )
-                                    set(
-                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-                                    )
-                                } else {
-                                    val eisModes = characteristics.get(
-                                        CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
-                                    ) ?: intArrayOf()
-                                    if (eisModes.contains(
-                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                    if (oisEnabled) {
+                                        set(
+                                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                                            CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                                         )
-                                    ) {
                                         set(
                                             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                            CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                                        )
+                                    } else {
+                                        val eisModes = characteristics.get(
+                                            CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
+                                        ) ?: intArrayOf()
+                                        if (eisModes.contains(
+                                                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                            )
+                                        ) {
+                                            set(
+                                                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                            )
+                                        }
+                                    }
+
+                                    val edgeModes = characteristics.get(
+                                        CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES
+                                    ) ?: intArrayOf()
+                                    if (edgeModes.contains(CameraMetadata.EDGE_MODE_FAST)) {
+                                        set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
+                                    }
+                                    val noiseModes = characteristics.get(
+                                        CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
+                                    ) ?: intArrayOf()
+                                    if (noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST)) {
+                                        set(
+                                            CaptureRequest.NOISE_REDUCTION_MODE,
+                                            CameraMetadata.NOISE_REDUCTION_MODE_FAST
                                         )
                                     }
                                 }
-
-                                val edgeModes = characteristics.get(
-                                    CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES
-                                ) ?: intArrayOf()
-                                if (edgeModes.contains(CameraMetadata.EDGE_MODE_FAST)) {
-                                    set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
-                                }
-                                val noiseModes = characteristics.get(
-                                    CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES
-                                ) ?: intArrayOf()
-                                if (noiseModes.contains(CameraMetadata.NOISE_REDUCTION_MODE_FAST)) {
-                                    set(
-                                        CaptureRequest.NOISE_REDUCTION_MODE,
-                                        CameraMetadata.NOISE_REDUCTION_MODE_FAST
-                                    )
-                                }
                             }
 
-                            session.setRepeatingRequest(request.build(), null, handler)
+                            if (constrainedHighSpeed) {
+                                val highSpeedSession = session as? android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
+                                    ?: error("Camera2 did not return a constrained high-speed session.")
+                                val burst = highSpeedSession.createHighSpeedRequestList(request.build())
+                                highSpeedSession.setRepeatingBurst(burst, null, handler)
+                            } else {
+                                session.setRepeatingRequest(request.build(), null, handler)
+                            }
                             recorder.start()
                             videoRecording = true
                             videoPaused = false
@@ -629,7 +698,7 @@ class Camera2ProCaptureEngine(
                                 runCatching { session.close() }
                                 captureSession = null
                                 configureVideoSession(
-                                    device, recorderSurface, null, fpsRange,
+                                    device, recorderSurface, null, fpsRange, constrainedHighSpeed,
                                     characteristics, recorder, audioEnabled, encoderName,
                                     onStarted, onError
                                 )
@@ -645,13 +714,13 @@ class Camera2ProCaptureEngine(
                             Log.w(TAG, "Camera2 rejected preview + recorder outputs; retrying recorder-only.")
                             captureSession = null
                             configureVideoSession(
-                                device, recorderSurface, null, fpsRange,
+                                device, recorderSurface, null, fpsRange, constrainedHighSpeed,
                                 characteristics, recorder, audioEnabled, encoderName,
                                 onStarted, onError
                             )
                         } else {
                             failVideoStart(
-                                IllegalStateException("Camera2 could not configure a 60 FPS recording session."),
+                                IllegalStateException("Camera2 could not configure the requested video recording session (${fpsRange.lower}-${fpsRange.upper} FPS)."),
                                 onError
                             )
                         }
@@ -663,7 +732,7 @@ class Camera2ProCaptureEngine(
             if (includePreview) {
                 Log.w(TAG, "Unable to configure preview with 60fps recorder; retrying recorder-only.", t)
                 configureVideoSession(
-                    device, recorderSurface, null, fpsRange,
+                    device, recorderSurface, null, fpsRange, constrainedHighSpeed,
                     characteristics, recorder, audioEnabled, encoderName,
                     onStarted, onError
                 )
@@ -678,14 +747,18 @@ class Camera2ProCaptureEngine(
      * Camera2 documents AE target FPS as a session parameter and notes that the
      * slowest configured output stream limits the actual frame rate.
      */
+    @SuppressLint("MissingPermission")
     private fun createCamera2RecordingSession(
         device: CameraDevice,
         surfaces: List<Surface>,
         fpsRange: Range<Int>,
+        constrainedHighSpeed: Boolean,
         callback: CameraCaptureSession.StateCallback,
         handler: Handler
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (constrainedHighSpeed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            device.createConstrainedHighSpeedCaptureSession(surfaces, callback, handler)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val sessionParameters = device.createCaptureRequest(
                 CameraDevice.TEMPLATE_RECORD
             ).apply {
@@ -754,10 +827,13 @@ class Camera2ProCaptureEngine(
         }
     }
 
-    fun stop60FpsRecording(onComplete: (Result<Uri?>) -> Unit) {
+    fun stop60FpsRecording(onComplete: (Result<Uri?>) -> Unit) =
+        stopNativeVideoRecording(onComplete)
+
+    fun stopNativeVideoRecording(onComplete: (Result<Uri?>) -> Unit) {
         val handler = workerHandler
         if (handler == null || !videoRecording) {
-            onComplete(Result.failure(IllegalStateException("No active native 60fps recording.")))
+            onComplete(Result.failure(IllegalStateException("No active native video recording.")))
             return
         }
         if (!videoStopRequested.compareAndSet(false, true)) {
@@ -820,7 +896,7 @@ class Camera2ProCaptureEngine(
 
     private fun failVideoStart(error: Throwable, onError: (Throwable) -> Unit) {
         if (!videoStartFailureSent.compareAndSet(false, true)) return
-        Log.e(TAG, "Native Camera2 60fps start failed", error)
+        Log.e(TAG, "Native Camera2 video start failed", error)
         videoRecording = false
         videoPaused = false
         videoStopRequested.set(false)

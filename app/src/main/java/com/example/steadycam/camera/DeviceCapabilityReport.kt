@@ -53,7 +53,9 @@ data class CameraLensInfo(
     val supports60Fps: Boolean,
     val supports4k60Fps: Boolean,
     /** High-speed constrained-session combinations reported by Camera2, e.g. 1920x1080@60-120fps. */
-    val constrainedHighSpeedVideoModes: List<String> = emptyList()
+    val constrainedHighSpeedVideoModes: List<String> = emptyList(),
+    /** MediaRecorder outputs whose minimum frame duration permits normal 30 FPS video. */
+    val supported30FpsRecordingSizes: List<Size> = emptyList()
 )
 
 data class EncoderCapabilityReport(

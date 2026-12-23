@@ -139,24 +139,51 @@ class MediaGalleryManager(private val context: Context) {
                 }
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
+            try {
+                val output = resolver.openOutputStream(uri)
+                    ?: error("Unable to open the processed photo output stream.")
+                output.use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)) {
+                        "JPEG compression failed for $displayName."
+                    }
+                    out.flush()
+                }
+
+                val publishValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                check(resolver.update(uri, publishValues, null, null) > 0) {
+                    "Unable to publish the photo to MediaStore."
+                }
+                return uri
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri
         } else {
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
                 if (isProcessedVersion) "SteadyCamPro" else "SteadyCamPro/Originals"
             ).apply { mkdirs() }
             val file = File(dir, displayName)
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)
+            try {
+                FileOutputStream(file).use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)) {
+                        "JPEG compression failed for $displayName."
+                    }
+                    out.flush()
+                }
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(file.absolutePath),
+                    arrayOf("image/jpeg"),
+                    null
+                )
+                return Uri.fromFile(file)
+            } catch (t: Throwable) {
+                runCatching { file.delete() }
+                throw t
             }
-            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
-            return Uri.fromFile(file)
         }
     }
 
@@ -222,7 +249,8 @@ class MediaGalleryManager(private val context: Context) {
     private fun writeExifOrientation(uri: Uri, orientationDegrees: Int) {
         val normalized = ((orientationDegrees % 360) + 360) % 360
         if (normalized == 0) return
-        val descriptor = context.contentResolver.openFileDescriptor(uri, "rw") ?: return
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "rw")
+            ?: error("Unable to open the saved JPEG to write its orientation metadata.")
         descriptor.use {
             val exif = ExifInterface(it.fileDescriptor)
             exif.setAttribute(
@@ -250,24 +278,46 @@ class MediaGalleryManager(private val context: Context) {
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(sourceFile).use { input ->
-                    input.copyTo(out, bufferSize = 64 * 1024)
+            try {
+                val output = resolver.openOutputStream(uri)
+                    ?: error("Unable to open the video output stream.")
+                output.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                    out.flush()
                 }
+
+                val publishValues = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                check(resolver.update(uri, publishValues, null, null) > 0) {
+                    "Unable to publish the video to MediaStore."
+                }
+                return uri
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri
         } else {
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
                 "SteadyCamPro"
             ).apply { mkdirs() }
             val dest = File(dir, displayName)
-            sourceFile.copyTo(dest, overwrite = true)
-            MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
-            return Uri.fromFile(dest)
+            try {
+                sourceFile.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(dest.absolutePath),
+                    arrayOf("video/mp4"),
+                    null
+                )
+                return Uri.fromFile(dest)
+            } catch (t: Throwable) {
+                runCatching { dest.delete() }
+                throw t
+            }
         }
     }
 

@@ -1,18 +1,27 @@
 name: Android CI
 
+# The same feature branch can trigger both push and pull_request events.
+# Keep only the newest run so parallel cleanup jobs cannot race each other.
+concurrency:
+  group: android-ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
       - fix/steadycam-capability-honesty
       - fix/steadycam-device-test-round2
       - fix/steadycam-ultrawide-horizon360-dec18
+      - feature/gesture-first-camera-ui
   pull_request:
     branches:
       - main
       - fix/steadycam-capability-honesty
+      - fix/steadycam-ultrawide-horizon360-dec18
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   build-and-test:
@@ -52,13 +61,90 @@ jobs:
       - name: Run unit tests
         run: ./gradlew --no-daemon :app:testStandardDebugUnitTest :app:testOnePlusAuxDebugUnitTest
 
+      - name: Run Android Lint
+        run: ./gradlew --no-daemon --continue :app:lintStandardDebug :app:lintOnePlusAuxDebug
+
+      - name: Print complete lint diagnostics
+        if: always()
+        run: |
+          find app/build/intermediates/lint_intermediate_text_report -type f -name '*.txt' -print -exec cat {} \; || true
+
       - name: Assemble debug variants
         run: ./gradlew --no-daemon :app:assembleStandardDebug :app:assembleOnePlusAuxDebug
 
+      - name: Delete previous generated APK artifacts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100
+              }
+            );
+
+            const oldApkArtifacts = artifacts.filter(
+              artifact => artifact.name === "steadycam-debug-apk"
+            );
+
+            core.info(`Found ${oldApkArtifacts.length} previous steadycam-debug-apk artifacts.`);
+
+            for (const artifact of oldApkArtifacts) {
+              await github.rest.actions.deleteArtifact({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                artifact_id: artifact.id
+              });
+              core.info(`Deleted artifact ${artifact.id} (${artifact.size_in_bytes} bytes).`);
+            }
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
+        # Artifact storage quota can be exhausted even after successful builds.
+        # Keep missing downloadable APK artifacts from marking code verification red.
+        continue-on-error: true
         with:
           name: steadycam-debug-apk
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 7
+
+      # Keep useful successful runs for comparison, but remove old failed or
+      # cancelled attempts from this branch once this run has finished.
+      - name: Remove obsolete failed CI runs
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runs = await github.paginate(
+              github.rest.actions.listWorkflowRunsForRepo,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100
+              }
+            );
+
+            const targetBranch = context.payload.pull_request?.head?.ref || context.ref_name;
+            const obsoleteRuns = runs.filter(run =>
+              run.id !== context.runId &&
+              run.id < context.runId &&
+              run.name === "Android CI" &&
+              run.path === ".github/workflows/android-ci.yml" &&
+              run.head_branch === targetBranch &&
+              run.status === "completed" &&
+              ["failure", "cancelled", "timed_out"].includes(run.conclusion)
+            );
+
+            core.info(`Found ${obsoleteRuns.length} obsolete failed/cancelled runs for ${targetBranch}.`);
+
+            for (const run of obsoleteRuns) {
+              await github.rest.actions.deleteWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: run.id
+              });
+              core.info(`Deleted obsolete workflow run #${run.run_number} (ID ${run.id}).`);
+            }

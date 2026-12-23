@@ -1,5 +1,8 @@
 package com.example.steadycam.camera
 
+import android.annotation.SuppressLint
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.ImageFormat
@@ -14,6 +17,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
+import androidx.core.content.ContextCompat
 import android.util.Range
 import android.util.Rational
 import android.util.Size
@@ -52,7 +56,19 @@ class CameraCapabilitiesDetector(private val context: Context) {
         )
     }
 
+    @SuppressLint("MissingPermission")
     private fun detectCameraLenses(): List<CameraLensInfo> {
+        // Lens enumeration uses CameraManager APIs protected by CAMERA permission.
+        // The app can reach this during startup before the permission dialog has
+        // been accepted, so return an empty capability list until it is granted.
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val result = mutableListOf<CameraLensInfo>()
         val logicalPhysicalPairs = mutableListOf<Pair<String, String>>()
@@ -205,7 +221,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                 val mediaRecorderSizes = runCatching {
                     map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
                 }.getOrDefault(emptyList())
-                val supported60FpsRecordingSizes = if (
+                val regular60FpsRecorderSizes = if (
                     has60FpsAeRange && map != null && mediaRecorderSizes.isNotEmpty()
                 ) {
                     mediaRecorderSizes.filter { size ->
@@ -213,6 +229,41 @@ class CameraCapabilitiesDetector(private val context: Context) {
                             map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
                         }.getOrDefault(Long.MAX_VALUE)
                         minFrameDurationNs == 0L || minFrameDurationNs <= 16_700_000L
+                    }
+                } else {
+                    emptyList()
+                }
+                // Constrained high-speed sessions have a separate, authoritative
+                // size/FPS table. Several vendor HALs (including some OnePlus builds)
+                // omit these modes from getOutputSizes(MediaRecorder::class.java),
+                // even though Camera2 accepts a recorder surface in the constrained
+                // high-speed session. Do not intersect the high-speed list with the
+                // regular MediaRecorder list or valid 4K60 modes disappear before
+                // Camera2 gets a chance to configure and validate them.
+                val constrained60FpsRecorderSizes = if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && map != null
+                ) {
+                    map.highSpeedVideoSizes.filter { size ->
+                        map.getHighSpeedVideoFpsRangesFor(size).any { range ->
+                            range.lower <= 60 && range.upper >= 60
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                val supported60FpsRecordingSizes =
+                    (regular60FpsRecorderSizes + constrained60FpsRecorderSizes).distinct()
+                val has30FpsAeRange = fpsRanges.any {
+                    it.lower <= 30 && it.upper >= 30
+                }
+                val supported30FpsRecordingSizes = if (
+                    has30FpsAeRange && map != null && mediaRecorderSizes.isNotEmpty()
+                ) {
+                    mediaRecorderSizes.filter { size ->
+                        val minFrameDurationNs = runCatching {
+                            map.getOutputMinFrameDuration(MediaRecorder::class.java, size)
+                        }.getOrDefault(Long.MAX_VALUE)
+                        minFrameDurationNs == 0L || minFrameDurationNs <= 33_333_333L
                     }
                 } else {
                     emptyList()
@@ -328,6 +379,7 @@ class CameraCapabilitiesDetector(private val context: Context) {
                     supportedFpsRanges = fpsRanges,
                     supported60FpsSizes = supported60FpsSizes,
                     supported60FpsRecordingSizes = supported60FpsRecordingSizes,
+                    supported30FpsRecordingSizes = supported30FpsRecordingSizes,
                     supportedVideoSizes = videoSizes,
                     supportedPhotoSizes = photoSizes,
                     maximumResolutionPhotoSizes = maximumResolutionPhotoSizes,
@@ -370,18 +422,21 @@ class CameraCapabilitiesDetector(private val context: Context) {
                         else -> Float.NaN
                     }
 
-                    // Only expose a genuinely wider physical module. Ignore the
-                    // primary and telephoto modules, which remain on the parent lens.
+                    // Expose distinct physical rear modules, not just the ultra-wide.
+                    // The main module remains represented by its logical parent; physical
+                    // modules materially wider or longer than that parent become selectable.
                     if (!relativeFocal.isFinite() || relativeFocal <= 0f ||
-                        relativeFocal >= 0.85f
+                        (relativeFocal >= 0.85f && relativeFocal <= 1.15f)
                     ) {
                         return@runCatching null
                     }
 
+                    val lensLabel = if (relativeFocal < 0.85f) "Ultra-Wide" else "Tele"
                     val label = String.format(
                         java.util.Locale.US,
-                        "%.1fx Ultra-Wide (%s)",
+                        "%.1fx %s (%s)",
                         relativeFocal,
+                        lensLabel,
                         physicalId
                     )
                     logicalLens.copy(

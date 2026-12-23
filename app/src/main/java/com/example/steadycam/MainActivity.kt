@@ -60,6 +60,7 @@ import com.example.steadycam.stabilization.HorizonLockEngine
 import com.example.steadycam.stabilization.StabilizationEngine
 import com.example.steadycam.ui.LutAdapter
 import com.example.steadycam.ui.SettingsSheetHelper
+import com.example.steadycam.ui.SideControlTool
 import com.example.steadycam.video.RecordingStatus
 import com.example.steadycam.video.VideoRecordingEngine
 import kotlinx.coroutines.Dispatchers
@@ -118,8 +119,21 @@ class MainActivity : AppCompatActivity() {
     ) { grants ->
         val camOk = grants[Manifest.permission.CAMERA] == true ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val legacyStorageOk = Build.VERSION.SDK_INT > Build.VERSION_CODES.P ||
+            grants[Manifest.permission.WRITE_EXTERNAL_STORAGE] == true ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         if (camOk) {
             startCameraSession()
+            if (!legacyStorageOk) {
+                Toast.makeText(
+                    this,
+                    "Storage permission denied — photos and videos cannot be saved on Android 9 and older.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             if (grants[Manifest.permission.RECORD_AUDIO] != true &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -396,6 +410,68 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnQuickAi.setOnClickListener {
             binding.switchAiTracking.isChecked = !binding.switchAiTracking.isChecked
+        }
+
+        // The old button stacks remain in the layout as hidden compatibility
+        // views for the existing settings code. The visible UI is gesture-first.
+        binding.quickSideControls.visibility = View.GONE
+        binding.zoomRail.visibility = View.GONE
+
+        binding.sideControlWheel.onToolActivated = { tool ->
+            when (tool) {
+                SideControlTool.AE_LOCK -> binding.btnQuickLock.performClick()
+                SideControlTool.FOCUS -> {
+                    binding.btnAfMfToggle.performClick()
+                    if (activePanel != ActivePanel.MANUAL) {
+                        togglePanel(ActivePanel.MANUAL)
+                    }
+                    binding.panelManual.post {
+                        binding.panelManual.smoothScrollTo(0, binding.tvFocusLabel.top)
+                    }
+                }
+                SideControlTool.WB -> {
+                    if (activePanel != ActivePanel.MANUAL) {
+                        togglePanel(ActivePanel.MANUAL)
+                    }
+                    binding.panelManual.post {
+                        binding.panelManual.smoothScrollTo(0, binding.tvWbLabel.top)
+                    }
+                }
+                SideControlTool.ISO -> {
+                    if (activePanel != ActivePanel.MANUAL) {
+                        togglePanel(ActivePanel.MANUAL)
+                    }
+                    binding.panelManual.post {
+                        binding.panelManual.smoothScrollTo(0, binding.tvIsoLabel.top)
+                    }
+                }
+                SideControlTool.AI -> binding.btnQuickAi.performClick()
+                SideControlTool.LEVEL -> binding.btnQuickLevel.performClick()
+                SideControlTool.GRID -> binding.btnQuickGuides.performClick()
+            }
+        }
+
+        binding.zoomArcControl.onZoomChanged = { requestedZoom ->
+            val settings = settingsManager.state.value
+            if (settings.stabilizationMode == StabilizationMode.HORIZON_LOCK) {
+                binding.zoomArcControl.setZoom(manualControlsEngine.state.value.zoomRatio)
+            } else {
+                val activeLens = cameraEngine.getActiveLens()
+                val isUltraWide = activeLens != null && !activeLens.isFront &&
+                    CameraZoomPresets.opticalFactor(activeLens) <= 0.75f
+
+                when {
+                    requestedZoom <= 0.68f && !isUltraWide -> applyUltraWidePreset()
+                    requestedZoom >= 0.92f && isUltraWide -> applyZoomPreset(1)
+                    else -> {
+                        val appliedZoom = cameraEngine.setZoomRatio(
+                            requestedZoom,
+                            opticalZoomFactorOverride = if (!isUltraWide && requestedZoom >= 0.92f) 1.0f else null
+                        )
+                        binding.zoomArcControl.setZoom(appliedZoom)
+                    }
+                }
+            }
         }
 
         binding.btnZoom25x.setOnClickListener { applyZoomPreset(4) }
@@ -1012,15 +1088,14 @@ class MainActivity : AppCompatActivity() {
         )
 
         val lens = cameraEngine.getActiveLens()
-        val requestedSize = cameraEngine.resolvePreviewOrRecordingSize(lens, s)
-        val resolvedSize = if (isVideo) {
-            cameraEngine.getBoundPreviewResolution() ?: requestedSize
-        } else {
-            requestedSize
+        // Show the user's selected recording preset, not CameraX's negotiated
+        // preview stream. A 4K request can use a smaller preview while the native
+        // Camera2 MediaRecorder receives the full 3840x2160 output.
+        val resShort = when (s.resolution) {
+            com.example.steadycam.core.VideoResolutionOption.UHD_4K -> "4K"
+            com.example.steadycam.core.VideoResolutionOption.FHD_1080P -> "1080p"
+            com.example.steadycam.core.VideoResolutionOption.HD_720P -> "720p"
         }
-        val longSide = maxOf(resolvedSize.width, resolvedSize.height)
-        val shortSide = minOf(resolvedSize.width, resolvedSize.height)
-        val resShort = if (longSide >= 3840 && shortSide >= 2160) "4K" else "${shortSide}p"
         binding.btnResFpsPill.text = "$resShort\n${s.targetFps} FPS"
 
         binding.btnStabPill.text = when (s.stabilizationMode) {
@@ -1030,6 +1105,10 @@ class MainActivity : AppCompatActivity() {
             StabilizationMode.HORIZON_LEVEL -> "LEVEL"
             StabilizationMode.HORIZON_LOCK -> "360°"
         }
+        // Horizon Lock owns the widest source and crop; don't let the zoom arc
+        // silently fight that fixed camera route.
+        binding.zoomArcControl.isEnabled =
+            s.stabilizationMode != StabilizationMode.HORIZON_LOCK
 
         binding.devPerfCard.visibility = if (s.showDevPerfHud) View.VISIBLE else View.GONE
         binding.btnPerfHud.setTextColor(
@@ -1112,6 +1191,11 @@ class MainActivity : AppCompatActivity() {
             "ISO $isoText  •  $shutText  •  $cameraEvText  •  $fpsText  •  ${m.telemetry.afStateLabel}  •  CROP $crop%  •  AI $aiCount"
 
         binding.tvZoomReadout.text = String.format("%.1f×", m.zoomRatio)
+        val activeOpticalFactorForArc = CameraZoomPresets.opticalFactor(lens)
+        val visibleMaxZoom = ((lens?.maxZoomRatio ?: 10f) * activeOpticalFactorForArc)
+            .coerceIn(2f, 10f)
+        binding.zoomArcControl.setZoomRange(0.6f, visibleMaxZoom)
+        binding.zoomArcControl.setZoom(m.zoomRatio)
         val selectedZoomIndex = CameraZoomPresets.nearestIndex(m.zoomRatio)
         binding.btnZoom1x.isSelected = selectedZoomIndex == 1
         binding.btnZoom15x.isSelected = selectedZoomIndex == 2
@@ -1501,37 +1585,58 @@ class MainActivity : AppCompatActivity() {
     private fun startVideoRecording() {
         val s = settingsManager.state.value
 
+        // A 4K selection must never be encoded from a lower-resolution preview.
+        // If CameraX negotiated less than UHD, route the capture to the device's
+        // real Camera2 MediaRecorder 4K30 output rather than silently upscaling.
+        if (s.targetFps == 30 && s.resolution ==
+            com.example.steadycam.core.VideoResolutionOption.UHD_4K
+        ) {
+            val lens = cameraEngine.getActiveLens()
+            val previewSize = cameraEngine.getBoundPreviewResolution()
+            val previewIsBelow4k = previewSize == null ||
+                maxOf(previewSize.width, previewSize.height) < 3840 ||
+                minOf(previewSize.width, previewSize.height) < 2160
+            // Compare the negotiated preview against the actual 4K preset, not
+            // resolvePreviewOrRecordingSize(), which deliberately falls back to
+            // smaller preview sizes and previously caused this native path to
+            // be skipped on devices reporting e.g. 3108x1748.
+            if (previewIsBelow4k && startNative4k30Recording(s, lens)) {
+                return
+            }
+        }
+
         if (s.targetFps >= 60) {
             if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return
 
             val lens = cameraEngine.getActiveLens()
             val recordingSize = cameraEngine.getNative60FpsRecordingSize(s)
             val fpsRange = cameraEngine.getNative60FpsAeRange()
-            if (lens == null || fpsRange == null) {
+            if (lens == null) {
                 Toast.makeText(
                     this,
-                    "Camera2 does not expose an AE range reaching 60 FPS for this lens.",
+                    "No active camera is available for 60 FPS recording.",
                     Toast.LENGTH_LONG
                 ).show()
                 return
             }
 
-            if (recordingSize == null) {
+            // Native MediaRecorder and regular AE metadata are not exposed on
+            // every vendor camera path. Still try the verified CameraX/GL route
+            // when its bound preview session genuinely negotiates 60 FPS.
+            if (recordingSize == null || fpsRange == null) {
                 // Some devices expose 60 FPS for the PRIVATE/SurfaceTexture
                 // preview stream but not for a separate MediaRecorder output.
                 // In that case keep CameraX + GL active and encode its frames at
                 // 60 only after the actual bound preview and session are verified.
                 val previewSize = cameraEngine.getBoundPreviewResolution()
                 val negotiatedRange = cameraEngine.getNegotiatedFrameRateRange()
-                val previewStreamSupports60 = previewSize != null &&
-                    lens.supported60FpsSizes.any {
-                        (it.width == previewSize.width && it.height == previewSize.height) ||
-                            (it.width == previewSize.height && it.height == previewSize.width)
-                    }
+                // CameraX's negotiated session range is the authoritative check.
+                // Some vendor HALs omit a stream from the static Camera2 size list
+                // even though CameraX can bind it at 60 FPS.
                 val cameraXSessionSupports60 = negotiatedRange != null &&
                     negotiatedRange.lower <= 60 && negotiatedRange.upper >= 60
 
-                if (!previewStreamSupports60 || !cameraXSessionSupports60) {
+                if (previewSize == null || !cameraXSessionSupports60) {
                     Toast.makeText(
                         this,
                         "No verified 60 FPS camera preview session is currently bound. Choose 30 FPS or inspect the hardware report.",
@@ -1713,10 +1818,135 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * Records true 4K30 directly from Camera2 when the CameraX preview stream
+     * has negotiated a smaller size. The viewfinder can stay lightweight, while
+     * MediaRecorder receives a separately advertised native 4K output surface.
+     *
+     * This direct path uses the camera's hardware OIS/EIS. GL-only effects such
+     * as Horizon-360, gyro processing, LUTs and live GPU enhancement are bypassed.
+     */
+    private fun startNative4k30Recording(
+        settings: CameraSettingsState,
+        lens: CameraLensInfo?
+    ): Boolean {
+        if (nativeCamera2StartPending || camera2ProCaptureEngine.isRecording) return true
+        val activeLens = lens ?: run {
+            Toast.makeText(this, "No active camera is available for native 4K. Using the active preview stream instead.", Toast.LENGTH_LONG).show()
+            return false
+        }
+
+        if (settings.stabilizationMode == StabilizationMode.HORIZON_LOCK ||
+            settings.stabilizationMode == StabilizationMode.HORIZON_LEVEL ||
+            settings.stabilizationMode == StabilizationMode.GYRO_CINEMATIC
+        ) {
+            Toast.makeText(
+                this,
+                "Native 4K30 is required to preserve full UHD resolution. GL gyro/horizon effects and LUT are bypassed for this clip; camera OIS/EIS is used when supported.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        val recordingSize = cameraEngine.getNative30FpsRecordingSize(settings)
+        val fpsRange = cameraEngine.getNative30FpsAeRange()
+        if (recordingSize == null || fpsRange == null) {
+            Toast.makeText(
+                this,
+                "Native 4K30 is not exposed by this camera. Recording with the active preview stream instead.",
+                Toast.LENGTH_LONG
+            ).show()
+            return false
+        }
+
+        val displayRotation = when (windowManager.defaultDisplay.rotation) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val orientationHint =
+            (activeLens.sensorOrientationDeg - displayRotation + 360) % 360
+
+        nativeCamera2StartPending = true
+        cameraEngine.unbindCameraXForNativeCapture()
+
+        val startNativeRecording: (android.view.Surface?) -> Unit = { previewSurface ->
+            camera2ProCaptureEngine.startNativeVideoRecording(
+                cameraId = activeLens.logicalCameraId,
+                videoSize = recordingSize,
+                targetFps = 30,
+                previewSurface = previewSurface,
+                fpsRange = fpsRange,
+                orientationHintDegrees = orientationHint,
+                bitrateMbps = settings.videoBitrateMbps,
+                useHevc = settings.useHevc,
+                wantAudio = settings.recordAudio,
+                onStarted = { audioEnabled, encoderName, previewAttached ->
+                    nativeCamera2StartPending = false
+                    videoRecordingEngine.markExternalRecordingStarted(
+                        width = recordingSize.width,
+                        height = recordingSize.height,
+                        fps = 30,
+                        bitrateMbps = settings.videoBitrateMbps,
+                        audioEnabled = audioEnabled,
+                        encoderName = encoderName
+                    )
+                    val effectsNote = if (
+                        settings.selectedLutId != "none" ||
+                        settings.liveVideoEnhancementEnabled
+                    ) {
+                        " GL looks/live enhancement are bypassed in native 4K."
+                    } else ""
+                    val previewNote = if (previewAttached) {
+                        " Preview active."
+                    } else {
+                        " Preview paused for this recording."
+                    }
+                    Toast.makeText(
+                        this,
+                        "Native 4K 30 FPS recording started. Camera hardware stabilization is used.$effectsNote$previewNote",
+                        Toast.LENGTH_LONG
+                    ).show()
+                },
+                onError = { error ->
+                    runOnUiThread {
+                        nativeCamera2StartPending = false
+                        if (!isFinishing && !isDestroyed) {
+                            cameraEngine.bindCamera(
+                                this,
+                                settingsManager.state.value,
+                                targetCameraId = activeLens.cameraId
+                            )
+                            updateActiveLensMeta()
+                        }
+                        Toast.makeText(
+                            this,
+                            "Native 4K30 start failed: ${error.localizedMessage}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            )
+        }
+
+        val previewOutputSize = cameraEngine.getNative30FpsPreviewSize()
+        if (previewOutputSize != null) {
+            graphicsEngine.prepareNativeCamera2PreviewSurface(
+                size = previewOutputSize,
+                rotationDegrees = orientationHint
+            ) { surfaceResult ->
+                startNativeRecording(surfaceResult.getOrNull())
+            }
+        } else {
+            startNativeRecording(null)
+        }
+        return true
+    }
+
     private fun stopVideoRecording() {
         if (camera2ProCaptureEngine.isRecording) {
             videoRecordingEngine.markExternalRecordingFinalizing()
-            camera2ProCaptureEngine.stop60FpsRecording { result ->
+            camera2ProCaptureEngine.stopNativeVideoRecording { result ->
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         cameraEngine.bindCamera(
@@ -1896,6 +2126,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestRequiredPermissions() {
         val req = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        // Public Pictures/Movies file writes on Android 9 and older still need
+        // WRITE_EXTERNAL_STORAGE. Scoped-storage Android 10+ uses MediaStore.
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            req += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }
         val missing = req.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }

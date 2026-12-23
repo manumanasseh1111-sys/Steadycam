@@ -244,16 +244,22 @@ class CameraEngine(
                     ?: continue
                 val physicalRatio = runCatching { physicalInfo.intrinsicZoomRatio }.getOrNull()
                     ?: continue
-                if (!physicalRatio.isFinite() || physicalRatio !in 0.1f..0.85f) continue
+                // Keep both auxiliary ends of the optical range. Values near 1x
+                // describe the parent/main module and are not duplicated as chips.
+                val isAuxiliaryLens = physicalRatio.isFinite() &&
+                    (physicalRatio in 0.1f..0.85f || physicalRatio in 1.15f..10f)
+                if (!isAuxiliaryLens) continue
 
                 val parent = merged.firstOrNull {
                     it.cameraId == logicalId && it.physicalCameraId == null
                 } ?: continue
                 val selectionKey = logicalId + "@" + physicalId
+                val lensLabel = if (physicalRatio < 0.85f) "Ultra-Wide" else "Tele"
                 val physicalLabel = String.format(
                     java.util.Locale.US,
-                    "%.1fx Ultra-Wide (%s)",
+                    "%.1fx %s (%s)",
                     physicalRatio,
+                    lensLabel,
                     physicalId
                 )
                 val physicalLens = parent.copy(
@@ -1129,8 +1135,13 @@ class CameraEngine(
         cam.cameraControl.setZoomRatio(zoom.first)
         cam.cameraControl.enableTorch(state.torchEnabled)
 
-        // Temporary safe default until flash-mode mapping is verified.
-        imageCapture?.flashMode = state.flashMode
+        val stillFlashMode = when (state.flashMode) {
+            ImageCapture.FLASH_MODE_OFF,
+            ImageCapture.FLASH_MODE_AUTO,
+            ImageCapture.FLASH_MODE_ON -> state.flashMode
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        imageCapture?.flashMode = stillFlashMode
     }
 
     /**
@@ -1471,10 +1482,18 @@ class CameraEngine(
                 minOf(size.width, size.height).coerceAtLeast(1)
             kotlin.math.abs(ratio - (16.0 / 9.0)) < 0.08
         }
-        return sizes.firstOrNull {
+        val exactRequestedSize = sizes.firstOrNull {
             (it.width == requestedWidth && it.height == requestedHeight) ||
                 (it.width == requestedHeight && it.height == requestedWidth)
-        } ?: sizes
+        }
+        if (exactRequestedSize != null) return exactRequestedSize
+
+        // Never silently replace a requested 4K60 recording with 1080p60.
+        // If the native recorder stream is missing, let MainActivity try the
+        // CameraX path and verify its actual negotiated preview size/FPS.
+        if (requestedArea >= 3840L * 2160L) return null
+
+        return sizes
             .filter { it.width.toLong() * it.height <= requestedArea }
             .maxByOrNull { it.width.toLong() * it.height }
     }
@@ -1494,6 +1513,47 @@ class CameraEngine(
     }
 
     /**
+     * Return an exact MediaRecorder 4K output only when the device advertises a
+     * normal-speed stream whose minimum frame duration can sustain 30 FPS.
+     */
+    fun getNative30FpsRecordingSize(settings: CameraSettingsState): Size? {
+        if (settings.captureMode != CaptureMode.VIDEO || settings.targetFps != 30) return null
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+
+        val requested = Size(settings.resolution.width, settings.resolution.height)
+        if (maxOf(requested.width, requested.height) < 3840 ||
+            minOf(requested.width, requested.height) < 2160
+        ) return null
+
+        return lens.supported30FpsRecordingSizes.firstOrNull { size ->
+            (size.width == requested.width && size.height == requested.height) ||
+                (size.width == requested.height && size.height == requested.width)
+        }
+    }
+
+    /** Fixed 30 FPS is preferred; otherwise select the narrowest advertised range that includes 30. */
+    fun getNative30FpsAeRange(): Range<Int>? {
+        val ranges = getActiveLens()?.supportedFpsRanges.orEmpty()
+        return ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+            ?: ranges.filter { it.lower <= 30 && it.upper >= 30 }
+                .minByOrNull { it.upper - it.lower }
+    }
+
+    /** Choose a light 16:9 preview output to pair with a separate 4K MediaRecorder surface. */
+    fun getNative30FpsPreviewSize(): Size? {
+        val lens = getActiveLens() ?: return null
+        if (lens.isFront || lens.physicalCameraId != null) return null
+        val sizes = lens.supportedVideoSizes
+        return sizes.firstOrNull { it.width == 1920 && it.height == 1080 }
+            ?: sizes.firstOrNull { it.width == 1080 && it.height == 1920 }
+            ?: sizes.filter {
+                maxOf(it.width, it.height) <= 1920 &&
+                    minOf(it.width, it.height) <= 1080
+            }.maxByOrNull { it.width.toLong() * it.height }
+    }
+
+    /**
      * Prefer a fixed 60-60 AE target. If only an adaptive range reaching 60
      * is exposed, use its narrowest range and let the saved MP4 verification
      * report whether the scene actually sustained 60 FPS.
@@ -1502,10 +1562,22 @@ class CameraEngine(
         val lens = getActiveLens() ?: return null
         if (lens.isFront || lens.physicalCameraId != null) return null
         val ranges = lens.supportedFpsRanges
-        return ranges.firstOrNull {
+        val regularRange = ranges.firstOrNull {
             it.lower == 60 && it.upper == 60
         } ?: ranges
             .filter { it.lower < 60 && it.upper >= 60 }
+            .minByOrNull { it.upper - it.lower }
+        if (regularRange != null) return regularRange
+
+        // Constrained high-speed modes have their own FPS ranges and do not
+        // necessarily appear in CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES.
+        return lens.constrainedHighSpeedVideoModes
+            .mapNotNull { mode ->
+                val rangeText = mode.substringAfter('@').substringBefore("fps")
+                val limits = rangeText.split('-').mapNotNull { it.toIntOrNull() }
+                if (limits.size == 2) Range(limits[0], limits[1]) else null
+            }
+            .filter { it.lower <= 60 && it.upper >= 60 }
             .minByOrNull { it.upper - it.lower }
     }
 
