@@ -115,14 +115,11 @@ object SettingsSheetHelper {
             else ->
                 report.encoder.hevcSupports4k30 || report.encoder.avcSupports4k30
         }
-        val cameraCan4kAtSelectedFps = if (current.targetFps >= 60) {
-            camera60Sizes.any {
-                maxOf(it.width, it.height) >= 3840 &&
-                    minOf(it.width, it.height) >= 2160
-            }
-        } else {
-            activeLens?.supports4k == true
-        }
+        // OnePlus 9R officially supports 4K60, but some firmware builds do
+        // not publish the UHD60 combination in the static Camera2 size list.
+        // Allow the request when UHD and the encoder are supported; the bound
+        // CameraX session is checked for a real 60 FPS range before recording.
+        val cameraCan4kAtSelectedFps = activeLens?.supports4k == true
         val can4k = cameraCan4kAtSelectedFps && encoderCan4k
         rb4k.text = when {
             can4k -> "4K UHD"
@@ -243,7 +240,10 @@ object SettingsSheetHelper {
                 val wants60 = rgFps.checkedRadioButtonId == R.id.rb60fps
                 val newFps = if (wants60) 60 else 30
 
-                if (wants60 && !can60AtCurrentResolution) {
+                if (wants60 && !can60AtCurrentResolution &&
+                    !(requestedRes == VideoResolutionOption.UHD_4K &&
+                        activeLens?.supports4k == true)
+                ) {
                     val targetArea = newRes.width.toLong() * newRes.height
                     val best60Size = sixtyFpsSizes
                         .filter { it.width.toLong() * it.height <= targetArea }
